@@ -405,7 +405,7 @@
   "overrides": {
     "serialize-javascript": "^7.0.5",
     "diff": "^8.0.3",
-    "minimatch": "^11.0.9",
+    "minimatch": "^11.0.10",
     "glob": "^14.0.6"
   },
   "devDependencies": {
