@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('vscode', async () => (await import('./helpers/vscodeStub.js')).createVscodeStub());
 vi.mock('../../src/core/scanner', () => ({ scanForRepos: vi.fn() }));
@@ -8,6 +8,7 @@ vi.mock('../../src/core/git', () => ({
 
 import { scanForRepos } from '../../src/core/scanner';
 import { activate, VIEW_ID, type RepoDockApi } from '../../src/ext/extension';
+import { PinStore } from '../../src/ext/pins';
 import type { RepoModel } from '../../src/ext/repoModel';
 import { fakeExtensionContext } from './helpers/extensionContext';
 import { required } from './helpers/required';
@@ -189,6 +190,52 @@ describe('refreshing when the user comes back', () => {
 
     await treeView().fireVisibility(true);
     expect(refreshIfStale).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('showing what another window changed', () => {
+  /** Pins alpha the way another window does: in the shared storage, with no command here. */
+  async function activateThenPinElsewhere() {
+    state.config.set('directories', [absPath('/srv/repos')]);
+    vi.mocked(scanForRepos).mockResolvedValue([{ ...alpha }]);
+    const context = fakeExtensionContext();
+    const api = activate(context);
+    await api.refresh();
+    vi.spyOn(api.model, 'refreshIfStale').mockResolvedValue();
+    api.provider.getChildren();
+    const redraws = vi.fn();
+    api.provider.onDidChangeTreeData(redraws);
+    await new PinStore(context.globalState).pin(alpha.path);
+    return { context, redraws };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('waits on focus, so a click that brought the focus lands on the row it was aimed at', async () => {
+    const { redraws } = await activateThenPinElsewhere();
+    vi.useFakeTimers();
+    await state.fireWindowState(true);
+    vi.advanceTimersByTime(300);
+    expect(redraws).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(300);
+    expect(redraws).toHaveBeenCalledTimes(1);
+  });
+
+  it('draws at once when the view is shown, which no click on a row can cause', async () => {
+    const { redraws } = await activateThenPinElsewhere();
+    await treeView().fireVisibility(true);
+    expect(redraws).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the wait when the extension is disposed', async () => {
+    const { context, redraws } = await activateThenPinElsewhere();
+    vi.useFakeTimers();
+    await state.fireWindowState(true);
+    for (const subscription of context.subscriptions) subscription.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(redraws).not.toHaveBeenCalled();
   });
 });
 
