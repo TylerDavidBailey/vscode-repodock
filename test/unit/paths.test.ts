@@ -59,6 +59,9 @@ describe('isMissingDirectory', () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'repodock-'));
     const gone = path.join(dir, 'deleted');
     expect(await isMissingDirectory(gone)).toBe(true);
+    // asked afresh each time once the last answer is in
+    await fs.mkdir(gone);
+    expect(await isMissingDirectory(gone)).toBe(false);
   });
 
   it('is true when a file took the place of the directory', async () => {
