@@ -103,6 +103,7 @@ describe('which filter drivers get switched off', () => {
     ['the setting is their own', 'global', 'lfs.extension.mine.clean\nrun-me'],
     ['the repository only mentions one', 'local', 'alias.show\nconfig lfs.extension.mine.clean'],
     ['the repository sets something harmless', 'local', 'lfs.url\nhttps://example.com/\u0130'],
+    ['LFS noted a server outside ASCII', 'local', 'lfs.https://host/\u00fcbung.git.access\nbasic'],
     // Git LFS writes these two to repositories by itself
     ['LFS marked the repository', 'local', 'lfs.repositoryformatversion\n0'],
     ['LFS noted the server', 'local', 'lfs.https://host/x.git/info/lfs.locksverify\nfalse'],
@@ -148,6 +149,21 @@ describe('which filter drivers get switched off', () => {
     // without scopes there is no telling the user's driver from the repository's
     expect(status).toContain('-c filter.lfs.clean= ');
     expect(status).toContain('-c filter.evil.clean= ');
+  });
+
+  it.each([
+    ['blanks a driver with a capital when an old git keeps the case', { stdout: '1' }, 4],
+    ['gives up on it when that git would blank another name', { exitCode: 1 }, 3],
+  ])('%s', async (_, probe, expectedCalls) => {
+    replies = [
+      { exitCode: 129 },
+      { stdout: `filter.Evil.clean\nrun-me${NUL}` },
+      probe,
+      { stdout: STATUS },
+    ];
+    const state = await readGitState('/repo');
+    expect(calls()).toHaveLength(expectedCalls);
+    expect(state?.branch).toBe(expectedCalls === 4 ? 'main' : undefined);
   });
 
   it('reports no status when the config cannot be read, rather than run git unprotected', async () => {

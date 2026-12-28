@@ -27,7 +27,8 @@ reporting instead: open the repository's **Security** tab, then choose
   config as untrusted. A repository unpacked from an archive carries whatever `.git/config`
   its author wrote, and git runs programs named there during an ordinary `git status`.
   Every git call therefore:
-  - turns off `core.fsmonitor` and points `core.hooksPath` at nothing;
+  - turns off `core.fsmonitor`, points `core.hooksPath` at nothing, and does the same for
+    `core.virtualFilesystem` and the command hooks of Microsoft's fork of git;
   - sets `GIT_ALLOW_PROTOCOL` to a random name, so a repository declared as a partial clone
     cannot make git fetch through `core.sshCommand`, `remote.<name>.uploadpack`, an `ext::`
     URL, or a remote helper. The variable outranks every `protocol.*` setting in the

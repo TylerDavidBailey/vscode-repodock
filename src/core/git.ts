@@ -23,6 +23,8 @@ const gitLimit = createLimiter(MAX_CONCURRENT_GIT);
  * - `core.hooksPath` is pointed at nothing, so no hook script can run. Git 2.54 added hooks
  *   defined in config (`hook.<name>.command`), which this does not cover. The only one
  *   `git status` can reach fires on an index write, which `gitEnvironment` turns off.
+ * - `core.virtualFilesystem` names a program that Microsoft's fork of git runs to ask which
+ *   files are present. Stock git ignores it, and the fork takes empty as off.
  * - `--no-pager` keeps `core.pager` out of it.
  *
  * `gitEnvironment` closes the fetch route, which config alone cannot. Filter drivers are
@@ -35,6 +37,8 @@ const HARDENING_ARGS: readonly string[] = [
   'core.fsmonitor=',
   '-c',
   'core.hooksPath=/dev/null',
+  '-c',
+  'core.virtualFilesystem=',
 ];
 
 /**
@@ -110,6 +114,9 @@ function gitEnvironment(repoPath: string): NodeJS.ProcessEnv {
     // also means the post-index-change hook has nothing to fire on, whether it is a
     // script or defined in the repository's config.
     GIT_OPTIONAL_LOCKS: '0',
+    // Microsoft's fork of git runs a hook before and after every command, and takes this to
+    // mean one is running already. `core.hooksPath` does not cover a hook defined in config.
+    COMMAND_HOOK_LOCK: 'true',
     // newer gits take this and do not try the fetch at all
     GIT_NO_LAZY_FETCH: '1',
     GIT_TERMINAL_PROMPT: '0',
@@ -310,15 +317,13 @@ function isOverridableName(name: string): boolean {
  *
  * Every line of the value is searched as well as the key: Git LFS before 3.5 or so reads the
  * config as plain lines, so a line inside any setting's value can be a setting of its own.
- * A key with a character outside ASCII counts too, since Git LFS before 2.4 or so
- * lowercases keys, and `İ` becomes a plain `i`.
+ * Git LFS before 2.4 or so lowercases keys, which turns `İ` into a plain `i`, so that
+ * spelling counts too. No other character outside ASCII becomes a letter of these names.
  *
  * Meant for one line at a time. With the `m` flag `^` also matches after a carriage return,
  * and a value full of those would take quadratic time on the extension host's only thread.
- * With the `u` flag the plain letters `s` and `k` would count as outside ASCII, because two
- * characters there fold to them, and Git LFS writes such keys to every repository itself.
  */
-const LFS_STEERING_LINE = /^lfs\.(?:extension\.|storage(?:=|$)|[^=]*[\u0080-\uFFFF])/i;
+const LFS_STEERING_LINE = /^lfs\.(?:extens[i\u0130]on\.|storage(?:=|$))/i;
 
 /** Whether a `key\nvalue` config entry steers Git LFS. See `LFS_STEERING_LINE`. */
 const steersLfs = (entry: string): boolean =>
@@ -379,6 +384,15 @@ async function untrustedFilterOverrides(
     if (!isOverridableName(name)) return { failure: FAILED };
     drivers.add(name);
   }
+  // Every git that reports scopes keeps the case of a name in `-c`. Some from before 2017
+  // lowercase it, and would blank `evil` while `Evil` stays live, so an old git is asked.
+  if (!hasScopes && [...drivers].some((name) => /[A-Z]/.test(name))) {
+    const probe = ['-c', 'repodock.Case.kept=1', 'config', '--get', 'repodock.Case.kept'];
+    const { exitCode, failure } = await runGit(git, repoPath, probe);
+    if (failure) return { failure };
+    if (exitCode !== undefined) return { failure: FAILED };
+  }
+
   return {
     args: [...drivers].flatMap((name) => [
       '-c',
