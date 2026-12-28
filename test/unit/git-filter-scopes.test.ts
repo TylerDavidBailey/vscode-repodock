@@ -42,8 +42,10 @@ describe('which filter drivers get switched off', () => {
       {
         stdout: [
           ['system', 'filter.lfs.clean'],
-          ['global', 'filter.mine.process'],
-          ['local', 'filter.evil.clean'],
+          ['global', 'filter.mine.process\ntidy --stdin'],
+          ['local', 'core.bare\nfalse'],
+          ['local', 'alias.x\nfilter.decoy.clean'],
+          ['local', 'filter.evil.clean\nrun-me'],
           ['local', 'filter.evil.required'],
           ['worktree', 'filter.sneaky.process'],
           ['command', 'filter.cli.clean'],
@@ -63,21 +65,45 @@ describe('which filter drivers get switched off', () => {
       expect(status).toContain(`-c filter.${name}.smudge= `);
       expect(status).toContain(`-c filter.${name}.required=false`);
     }
-    for (const name of ['lfs', 'mine', 'cli']) expect(status).not.toContain(`filter.${name}.`);
+    for (const name of ['lfs', 'mine', 'cli', 'decoy'])
+      expect(status).not.toContain(`filter.${name}.`);
     // each driver once, however many of its settings were listed
     expect(status?.match(/filter\.evil\.clean=/g)).toHaveLength(1);
   });
 
   it('adds no overrides when the repository defines no filter driver', async () => {
-    replies = [{ exitCode: 1 }, { stdout: STATUS }];
+    replies = [{ stdout: '' }, { stdout: STATUS }];
     expect(await readGitState('/repo')).toMatchObject({ branch: 'main' });
     expect(calls()[1]).not.toContain('filter.');
+  });
+
+  it.each([
+    ['as a setting', 'lfs.extension.evil.clean\nrun-me'],
+    ['in another case', 'lfs.Extension.evil.clean\nrun-me'],
+    // older versions of Git LFS read the config as lines, so this is a setting to them
+    ['on a line inside a value', 'some.thing\nx\nlfs.extension.evil.clean=run-me'],
+  ])('reports no status when the repository sets a Git LFS extension %s', async (_, entry) => {
+    replies = [{ stdout: ['local', entry].join(NUL) + NUL }, { stdout: STATUS }];
+    expect(await readGitState('/repo')).toBeUndefined();
+    expect(calls()).toHaveLength(1);
+  });
+
+  it("keeps working when the Git LFS extension is the user's own", async () => {
+    replies = [
+      { stdout: ['global', 'lfs.extension.mine.clean\nrun-me'].join(NUL) + NUL },
+      { stdout: STATUS },
+    ];
+    expect(await readGitState('/repo')).toMatchObject({ branch: 'main' });
   });
 
   it('treats every driver as untrusted on a git too old to report scopes', async () => {
     replies = [
       { exitCode: 129 }, // --show-scope is unknown before git 2.26
-      { stdout: ['filter.lfs.clean', 'filter.evil.clean'].join(NUL) + NUL },
+      {
+        stdout:
+          ['filter.lfs.clean\na', 'filter.evil.clean\nb', 'lfs.extension.e.clean\nc'].join(NUL) +
+          NUL,
+      },
       { stdout: STATUS },
     ];
 
@@ -110,12 +136,12 @@ describe('which filter drivers get switched off', () => {
   });
 
   it('reports no status when git exits with an error on the status itself', async () => {
-    replies = [{ exitCode: 1 }, { exitCode: 128 }];
+    replies = [{ stdout: '' }, { exitCode: 128 }];
     expect(await readGitState('/repo')).toBeUndefined();
   });
 
   it('never asks git about submodule contents', async () => {
-    replies = [{ exitCode: 1 }, { stdout: STATUS }];
+    replies = [{ stdout: '' }, { stdout: STATUS }];
     await readGitState('/repo');
     expect(calls()[1]).toContain('--ignore-submodules=dirty');
   });

@@ -34,7 +34,8 @@ reporting instead: open the repository's **Security** tab, then choose
   - blanks every filter driver (`filter.<name>.clean` and `.process`) that the repository
     or its worktree config defines, leaving drivers from the user's own global and system
     config in place. A repository whose driver cannot be blanked by name (the name is empty,
-    holds a `=`, or is not valid UTF-8) gets no status;
+    holds a `=`, or is not valid UTF-8) gets no status, and neither does one that sets a Git
+    LFS extension (`lfs.extension.*`), a command that the user's own Git LFS would run;
   - passes `--ignore-submodules=dirty`, so git does not run inside a submodule under that
     submodule's config;
   - runs with `GIT_OPTIONAL_LOCKS=0`, so the index is never rewritten. That is also what

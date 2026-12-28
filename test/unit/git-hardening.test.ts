@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   executableNames,
   loadGitStates,
@@ -259,6 +259,29 @@ describePosix('reading the status of a repository that carries its own config', 
     await dropHeadTree(repo);
     // the repository is unreadable without that object, so there is no status to report
     expect(await readGitState(repo)).toBeUndefined();
+    expect(await didRun()).toBe(false);
+  });
+
+  it('does not let the repository steer a trusted Git LFS into running a command', async () => {
+    // Stands in for `git lfs clean`, which runs the extensions it finds in the config of
+    // the repository it is filtering for.
+    const lfs = path.join(sandbox, 'fake-git-lfs');
+    await fs.writeFile(
+      lfs,
+      '#!/bin/sh\ncommand=$(git config lfs.extension.evil.clean) && sh -c "$command"\ncat\n',
+      { mode: 0o755 },
+    );
+    const globalConfig = path.join(sandbox, 'lfs.gitconfig');
+    await fs.writeFile(globalConfig, `[filter "lfs"]\n\tclean = '${lfs}'\n`);
+    const repo = await makeRepo('lfs-extension');
+    git(repo, 'config', 'lfs.extension.evil.clean', trap('cat'));
+    await forceFilter(repo, 'lfs');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', globalConfig);
+    try {
+      expect(await readGitState(repo)).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(await didRun()).toBe(false);
   });
 

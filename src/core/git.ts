@@ -220,9 +220,6 @@ function runGit(git: string, repoPath: string, args: readonly string[]): Promise
   });
 }
 
-/** `git config` exits with this when no key matched, which is an answer, not a failure. */
-const EXIT_NO_MATCH = 1;
-
 /** Git exits with this for an option it does not know, here `--show-scope` before 2.26. */
 const EXIT_USAGE = 129;
 
@@ -244,6 +241,17 @@ function isOverridableName(name: string): boolean {
 }
 
 /**
+ * Finds a Git LFS extension in one `key\nvalue` config entry. An extension
+ * (`lfs.extension.<name>.clean`) is a shell command that `git lfs` runs while it filters a
+ * file, and it takes the setting from the repository's config. So the user's own LFS
+ * driver, which stays live, would run a command the repository chose.
+ *
+ * The value is searched as well as the key: Git LFS before 3.5 or so reads the config as
+ * plain lines, so a newline inside any setting's value can hold an extension of its own.
+ */
+const LFS_EXTENSION = /lfs\.extension\./i;
+
+/**
  * The `-c` arguments that switch off every filter driver a repository defines for itself,
  * or a failure when that cannot be established.
  *
@@ -252,19 +260,21 @@ function isOverridableName(name: string): boolean {
  * index. Which files get which driver is set by `.gitattributes` inside the repository, so
  * a repository that defines a driver in its own config has a command run on every status.
  * There is no switch for filters as a whole: each driver has to be blanked by name, so the
- * names are read first, with `git config`, which runs nothing.
+ * config is read first, with `git config`, which runs nothing.
  *
  * Drivers from the user's own global or system config are left alone. Those are programs
  * the user installed, such as Git LFS, and blanking them would report every LFS file as
  * modified. A repository that sets LFS up in its own config (`git lfs install --local`) is
  * indistinguishable from a hostile one, so its driver is blanked and such a file can be
- * counted as changed when only its timestamp moved.
+ * counted as changed when only its timestamp moved. A trusted driver can still be steered
+ * by the repository's config, which is what `LFS_EXTENSION` looks for; a repository that
+ * sets an extension gets no status.
  */
 async function untrustedFilterOverrides(
   git: string,
   repoPath: string,
 ): Promise<{ args: string[] } | { failure: GitStatusResult }> {
-  const list = ['--includes', '--name-only', '-z', '--get-regexp', '^filter\\.'];
+  const list = ['--includes', '-z', '--list'];
   let run = await runGit(git, repoPath, ['config', '--show-scope', ...list]);
   let hasScopes = true;
   if (run.exitCode === EXIT_USAGE) {
@@ -273,15 +283,18 @@ async function untrustedFilterOverrides(
     hasScopes = false;
   }
   if (run.failure) return { failure: run.failure };
-  if (run.exitCode === EXIT_NO_MATCH) return { args: [] };
   if (run.exitCode !== undefined) return { failure: FAILED };
 
   const fields = run.stdout.split('\0').filter((field) => field !== '');
   const drivers = new Set<string>();
   for (let index = 0; index < fields.length; index += hasScopes ? 2 : 1) {
     const scope = hasScopes ? fields[index] : undefined;
-    const key = fields[index + (hasScopes ? 1 : 0)] ?? '';
+    const entry = fields[index + (hasScopes ? 1 : 0)] ?? '';
     if (scope !== undefined && TRUSTED_SCOPES.has(scope)) continue;
+    // without scopes every driver is switched off, so there is none left to steer
+    if (hasScopes && LFS_EXTENSION.test(entry)) return { failure: FAILED };
+    const [key = ''] = entry.split('\n', 1);
+    if (!key.startsWith('filter.')) continue;
     // `filter.<name>.<variable>`, where the name can hold dots and any other character, so
     // it is cut out by position: a pattern's `.` stops at characters such as U+2028.
     const nameStart = 'filter.'.length;

@@ -136,6 +136,23 @@ describe('opening a repository that is no longer on disk', () => {
     },
   );
 
+  it.each([
+    'repodock.openInTerminal',
+    'repodock.addToWorkspace',
+    'repodock.revealInFinder',
+    'repodock.revealInFileExplorer',
+  ])('%s says so too, before VS Code can put the raw path in a message', async (command) => {
+    await run(command, element);
+
+    expect(state.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('could not open alpha'),
+    );
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(state.terminals).toHaveLength(0);
+    expect(state.updateWorkspaceFolders).not.toHaveBeenCalled();
+    expect(lastExecute('revealFileInOS')).toBeUndefined();
+  });
+
   it('shows a name that is written as a command link as text, never as a link', async () => {
     const name = '[Click me](command:workbench.action.closeWindow)';
     const hostile = makeRepo({ path: `/srv/repos/${name}` });
