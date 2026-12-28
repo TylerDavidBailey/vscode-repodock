@@ -234,8 +234,10 @@ function flatList(repos: readonly RepoInfo[]): RepoNode[] {
  * for the renderer to turn into a link, which an escaped `.`, `:`, or `@` prevents.
  */
 function appendLiteral(tooltip: vscode.MarkdownString, text: string): void {
-  const escaped = new vscode.MarkdownString().appendText(text).value;
-  tooltip.appendMarkdown(escaped.replace(/[.:@]/g, '\\$&'));
+  for (const part of text.split(/([.:@])/)) {
+    if (/^[.:@]$/.test(part)) tooltip.appendMarkdown(`\\${part}`);
+    else tooltip.appendText(part);
+  }
 }
 
 function repoTooltip(
