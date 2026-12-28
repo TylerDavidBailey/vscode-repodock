@@ -1257,9 +1257,10 @@ export const scenarios = [
       await ui.eventually(async () => {
         assert.deepEqual(await ui.labels(P.pinned), PINNED);
       }, 30_000);
-      const opened = ui.page.context().waitForEvent('page', { timeout: 60_000 });
-      await ui.clickRowButton('payments-api', 'Open in New Window', P.pinned);
-      const other = await opened;
+      const [other] = await Promise.all([
+        ui.page.context().waitForEvent('page', { timeout: 60_000 }),
+        ui.clickRowButton('payments-api', 'Open in New Window', P.pinned),
+      ]);
       try {
         await other.waitForSelector('.monaco-workbench', { timeout: 60_000 });
         await sleep(3000);
