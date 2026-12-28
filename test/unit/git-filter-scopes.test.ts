@@ -30,6 +30,10 @@ const calls = () => vi.mocked(execFile).mock.calls.map(([, args]) => (args ?? []
 
 const STATUS = '# branch.oid 4a1c9200a1c9200a1c9200a1c9200a1c9200a1c9\n# branch.head main\n';
 const NUL = '\0';
+/** Every printable ASCII character except `=`, which ends a key. */
+const ASCII = Array.from({ length: 95 }, (_, index) => String.fromCharCode(32 + index))
+  .join('')
+  .replace('=', '');
 
 beforeEach(() => {
   vi.mocked(execFile).mockClear();
@@ -99,6 +103,11 @@ describe('which filter drivers get switched off', () => {
     ['the setting is their own', 'global', 'lfs.extension.mine.clean\nrun-me'],
     ['the repository only mentions one', 'local', 'alias.show\nconfig lfs.extension.mine.clean'],
     ['the repository sets something harmless', 'local', 'lfs.url\nhttps://example.com/\u0130'],
+    // Git LFS writes these two to repositories by itself
+    ['LFS marked the repository', 'local', 'lfs.repositoryformatversion\n0'],
+    ['LFS noted the server', 'local', 'lfs.https://host/x.git/info/lfs.locksverify\nfalse'],
+    // a plain character of every kind, none of which may count as outside ASCII
+    ['a key holds any ASCII', 'local', `lfs.${ASCII}.x\ntrue`],
   ])("keeps the user's own drivers when %s", async (_, scope, entry) => {
     replies = [
       { stdout: ['global', 'filter.lfs.process\ngit-lfs', scope, entry].join(NUL) + NUL },

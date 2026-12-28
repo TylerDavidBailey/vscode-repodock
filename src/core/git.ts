@@ -313,8 +313,10 @@ function isOverridableName(name: string): boolean {
  *
  * Meant for one line at a time. With the `m` flag `^` also matches after a carriage return,
  * and a value full of those would take quadratic time on the extension host's only thread.
+ * With the `u` flag the plain letters `s` and `k` would count as outside ASCII, because two
+ * characters there fold to them, and Git LFS writes such keys to every repository itself.
  */
-const LFS_STEERING_LINE = /^lfs\.(?:extension\.|storage(?:=|$)|[^=]*\P{ASCII})/iu;
+const LFS_STEERING_LINE = /^lfs\.(?:extension\.|storage(?:=|$)|[^=]*[\u0080-\uFFFF])/i;
 
 /** Whether a `key\nvalue` config entry steers Git LFS. See `LFS_STEERING_LINE`. */
 const steersLfs = (entry: string): boolean =>
