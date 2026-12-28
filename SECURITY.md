@@ -37,14 +37,15 @@ reporting instead: open the repository's **Security** tab, then choose
     or its worktree config defines, leaving drivers from the user's own global and system
     config in place. A repository whose driver cannot be blanked by name (the name is empty,
     holds a `=`, or is not valid UTF-8) gets no status, and neither does one that sets a Git
-    LFS extension (`lfs.extension.*`), a command that the user's own Git LFS would run;
+    LFS extension (`lfs.extension.*`), a command that the user's own Git LFS would run. An
+    `lfs.storage` set there is blanked, because LFS writes copies of files to that directory;
   - passes `--ignore-submodules=dirty`, so git does not run inside a submodule under that
     submodule's config;
   - runs with `GIT_OPTIONAL_LOCKS=0`, so the index is never rewritten. That is also what
     keeps a hook defined in config (git 2.54 and newer) from firing;
   - drops inherited variables such as `GIT_DIR` that point git at another repository, and
     sets `GIT_CEILING_DIRECTORIES`, so a folder with a broken `.git` is not answered for by
-    the repository around it.
+    the repository around it (on Windows, except where a configured folder is itself a link).
 - Git is started by an absolute path found on `PATH`, never by the bare name `git`, and
   `PATH` entries that are empty or relative are skipped. A `git.exe` placed in a project
   folder therefore cannot be picked up in place of the real one. Git gets a `PATH` without

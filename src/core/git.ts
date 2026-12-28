@@ -71,8 +71,10 @@ const NO_PROTOCOL = `none-${randomUUID()}`;
 /**
  * The directory git must not look above when it searches for the repository. Git resolves
  * symlinks in it before following the `..`, so for a scan root that is itself a symlink this
- * is the parent of the folder it points to, which is what git compares. Resolving the path
- * here instead would have no time limit, and a dead network drive would block it for good.
+ * is the parent of the folder it points to, which is what git compares. Windows follows the
+ * `..` first, so such a link to a folder with a broken `.git` can still show the repository
+ * around it there. Resolving the path here instead would have no time limit, and a dead
+ * network drive would block it for good.
  */
 const ceilingDirectory = (repoPath: string): string => `${repoPath}${path.sep}..`;
 
@@ -304,10 +306,16 @@ function isOverridableName(name: string): boolean {
  * file, and it takes the setting from the repository's config. So the user's own LFS
  * driver, which stays live, would run a command the repository chose.
  *
- * The value is searched as well as the key: Git LFS before 3.5 or so reads the config as
- * plain lines, so a newline inside any setting's value can hold an extension of its own.
+ * Every line of the value is searched as well as the key: Git LFS before 3.5 or so reads the
+ * config as plain lines, so a line inside any setting's value can be an extension of its own.
  */
-const LFS_EXTENSION = /lfs\.extension\./i;
+const LFS_EXTENSION = /^lfs\.extension\./im;
+
+/**
+ * Finds `lfs.storage` the same way. It names the directory where the user's own LFS driver
+ * keeps a copy of each file it filters, which can be anywhere.
+ */
+const LFS_STORAGE = /^lfs\.storage(?:=|$)/im;
 
 /**
  * The `-c` arguments that switch off every filter driver a repository defines for itself,
@@ -325,8 +333,8 @@ const LFS_EXTENSION = /lfs\.extension\./i;
  * modified. A repository that sets LFS up in its own config (`git lfs install --local`) is
  * indistinguishable from a hostile one, so its driver is blanked and such a file can be
  * counted as changed when only its timestamp moved. A trusted driver can still be steered
- * by the repository's config, which is what `LFS_EXTENSION` looks for; a repository that
- * sets an extension gets no status.
+ * by the repository's config. One that sets an LFS extension gets no status, and one that
+ * sets `lfs.storage` has it blanked, which sends the copies back to its own `.git/lfs`.
  */
 async function untrustedFilterOverrides(
   git: string,
@@ -345,12 +353,14 @@ async function untrustedFilterOverrides(
 
   const fields = run.stdout.split('\0').filter((field) => field !== '');
   const drivers = new Set<string>();
+  const args: string[] = [];
   for (let index = 0; index < fields.length; index += hasScopes ? 2 : 1) {
     const scope = hasScopes ? fields[index] : undefined;
     const entry = fields[index + (hasScopes ? 1 : 0)] ?? '';
     if (scope !== undefined && TRUSTED_SCOPES.has(scope)) continue;
     // without scopes every driver is switched off, so there is none left to steer
     if (hasScopes && LFS_EXTENSION.test(entry)) return { failure: FAILED };
+    if (LFS_STORAGE.test(entry)) args.push('-c', 'lfs.storage=');
     const [key = ''] = entry.split('\n', 1);
     if (!key.startsWith('filter.')) continue;
     // `filter.<name>.<variable>`, where the name can hold dots and any other character, so
@@ -362,19 +372,14 @@ async function untrustedFilterOverrides(
     if (!isOverridableName(name)) return { failure: FAILED };
     drivers.add(name);
   }
-  return {
-    args: [...drivers].flatMap((name) => [
-      '-c',
-      `filter.${name}.clean=`,
-      '-c',
-      `filter.${name}.smudge=`,
-      '-c',
-      `filter.${name}.process=`,
-      // a driver marked required fails the whole status once its command is blank
-      '-c',
-      `filter.${name}.required=false`,
-    ]),
-  };
+  for (const name of drivers) {
+    args.push('-c', `filter.${name}.clean=`);
+    args.push('-c', `filter.${name}.smudge=`);
+    args.push('-c', `filter.${name}.process=`);
+    // a driver marked required fails the whole status once its command is blank
+    args.push('-c', `filter.${name}.required=false`);
+  }
+  return { args };
 }
 
 /**

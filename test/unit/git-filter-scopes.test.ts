@@ -88,6 +88,27 @@ describe('which filter drivers get switched off', () => {
     expect(calls()).toHaveLength(1);
   });
 
+  it('keeps the status of a repository that only mentions an extension', async () => {
+    const entry = 'alias.show\nconfig lfs.extension.mine.clean';
+    replies = [{ stdout: ['local', entry].join(NUL) + NUL }, { stdout: STATUS }];
+    expect(await readGitState('/repo')).toMatchObject({ branch: 'main' });
+  });
+
+  it.each([
+    ['as a setting', 'lfs.storage\n/somewhere/else'],
+    ['on a line inside a value', 'some.thing\nx\nLFS.storage=/somewhere/else'],
+  ])('blanks a Git LFS storage directory the repository sets %s', async (_, entry) => {
+    replies = [{ stdout: ['local', entry].join(NUL) + NUL }, { stdout: STATUS }];
+    expect(await readGitState('/repo')).toMatchObject({ branch: 'main' });
+    expect(calls()[1]).toContain('-c lfs.storage= ');
+  });
+
+  it("leaves the user's own Git LFS storage directory alone", async () => {
+    replies = [{ stdout: ['global', 'lfs.storage\n/my/lfs'].join(NUL) + NUL }, { stdout: STATUS }];
+    expect(await readGitState('/repo')).toMatchObject({ branch: 'main' });
+    expect(calls()[1]).not.toContain('lfs.storage');
+  });
+
   it("keeps working when the Git LFS extension is the user's own", async () => {
     replies = [
       { stdout: ['global', 'lfs.extension.mine.clean\nrun-me'].join(NUL) + NUL },
