@@ -7,20 +7,22 @@ import { readGitState } from '../../src/core/git';
  * outputs a single machine cannot produce at will: a system-wide driver next to a local
  * one, and a git too old to report scopes at all.
  */
-type Reply = { stdout: string } | { exitCode: number };
+type Reply = { stdout: string | ((args: string[]) => string) } | { exitCode: number };
 let replies: Reply[] = [];
 
 vi.mock('node:child_process', () => ({
   execFile: vi.fn(
     (
       _cmd: string,
-      _args: string[],
+      args: string[],
       _opts: unknown,
       callback: (error: Error | null, stdout: string) => void,
     ) => {
       const reply = replies.shift() ?? { exitCode: 128 };
-      if ('stdout' in reply) callback(null, reply.stdout);
-      else callback(Object.assign(new Error('git failed'), { code: reply.exitCode }), '');
+      if ('stdout' in reply) {
+        const { stdout } = reply;
+        callback(null, typeof stdout === 'string' ? stdout : stdout(args));
+      } else callback(Object.assign(new Error('git failed'), { code: reply.exitCode }), '');
     },
   ),
 }));
@@ -151,10 +153,15 @@ describe('which filter drivers get switched off', () => {
     expect(status).toContain('-c filter.evil.clean= ');
   });
 
-  it.each([
-    ['blanks a driver with a capital when an old git keeps the case', { stdout: '1' }, 4],
-    ['gives up on it when that git would blank another name', { exitCode: 1 }, 3],
-  ])('%s', async (_, probe, expectedCalls) => {
+  /** What a git that keeps the case of `-c` names prints for the value it was just given. */
+  const echoed = (args: string[]) =>
+    `${args.find((arg) => arg.startsWith('repodock.'))?.split('=')[1]}\n`;
+
+  it.each<[string, Reply, boolean]>([
+    ['blanks a driver with a capital when an old git keeps the case', { stdout: echoed }, true],
+    ['gives up on it when that git would blank another name', { exitCode: 1 }, false],
+    ['is not fooled by a repository that answers for that key', { stdout: '1\n' }, false],
+  ])('%s', async (_, probe, isBlanked) => {
     replies = [
       { exitCode: 129 },
       { stdout: `filter.Evil.clean\nrun-me${NUL}` },
@@ -162,8 +169,8 @@ describe('which filter drivers get switched off', () => {
       { stdout: STATUS },
     ];
     const state = await readGitState('/repo');
-    expect(calls()).toHaveLength(expectedCalls);
-    expect(state?.branch).toBe(expectedCalls === 4 ? 'main' : undefined);
+    expect(state?.branch).toBe(isBlanked ? 'main' : undefined);
+    expect(calls()).toHaveLength(isBlanked ? 4 : 3);
   });
 
   it('reports no status when the config cannot be read, rather than run git unprotected', async () => {

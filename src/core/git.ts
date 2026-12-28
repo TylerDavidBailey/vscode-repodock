@@ -391,10 +391,12 @@ async function untrustedFilterOverrides(
   // Every git that reports scopes keeps the case of a name in `-c`. Some from before 2017
   // lowercase it, and would blank `evil` while `Evil` stays live, so an old git is asked.
   if (!hasScopes && [...drivers].some((name) => /[A-Z]/.test(name))) {
-    const probe = ['-c', 'repodock.Case.kept=1', 'config', '--get', 'repodock.Case.kept'];
-    const { exitCode, failure } = await runGit(git, repoPath, probe);
+    // random, because the repository's own config can answer for this key too
+    const answer = randomUUID();
+    const probe = ['-c', `repodock.Case.kept=${answer}`, 'config', '--get', 'repodock.Case.kept'];
+    const { stdout, failure } = await runGit(git, repoPath, probe);
     if (failure) return { failure };
-    if (exitCode !== undefined) return { failure: FAILED };
+    if (stdout.trim() !== answer) return { failure: FAILED };
   }
 
   return {
