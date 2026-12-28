@@ -269,15 +269,18 @@ function createUi(page, editorId, profile) {
 
     /** Runs a command by its Command Palette title, the way a user would. */
     async command(title) {
-      await page.keyboard.press('F1');
       const input = page.locator('.quick-input-widget input.input');
-      await input.waitFor({ state: 'visible' });
-      await input.fill(`>${title}`);
       // Enter runs whatever is selected, which is another command until the list is filtered
-      await page
+      const entry = page
         .locator('.quick-input-list .monaco-list-row.focused .label-name')
-        .getByText(title, { exact: true })
-        .waitFor({ state: 'visible' });
+        .getByText(title, { exact: true });
+      // a context menu that is still closing takes the focus back, which shuts the palette
+      await ui.eventually(async () => {
+        await page.keyboard.press('F1');
+        await input.waitFor({ state: 'visible', timeout: 2_000 });
+        await input.fill(`>${title}`, { timeout: 2_000 });
+        await entry.waitFor({ state: 'visible', timeout: 4_000 });
+      }, 30_000);
       await page.keyboard.press('Enter');
       await sleep(400);
     },
