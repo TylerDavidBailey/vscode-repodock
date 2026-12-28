@@ -295,12 +295,24 @@ describe('the tooltip', () => {
 
     const { value } = itemFor(sections, evil.path).tooltip as vscode.MarkdownString;
     // the stub escapes exactly as appendText does, so an unescaped bracket here would
-    // mean the tooltip built that segment with appendMarkdown. '.' is deliberately not
-    // escaped — VS Code does not escape it either.
-    expect(value).toContain('\\[click\\]\\(evil.test\\)');
-    expect(value).toContain('\\[branch\\]\\(evil.test\\)');
+    // mean the tooltip built that segment with appendMarkdown
+    expect(value).toContain('\\[click\\]\\(evil\\.test\\)');
+    expect(value).toContain('\\[branch\\]\\(evil\\.test\\)');
     expect(value).not.toContain('[click](evil.test)');
     expect(value).not.toContain('[branch](evil.test)');
+  });
+
+  it('breaks up a bare address, which appendText leaves for the renderer to link', async () => {
+    const evil = makeRepo({ path: '/srv/repos/www.evil.test' });
+    const sections = await render([evil], {
+      [evil.path]: makeGitState({ branch: 'me@evil.test' }),
+    });
+
+    const { value } = itemFor(sections, evil.path).tooltip as vscode.MarkdownString;
+    expect(value).toContain('www\\.evil\\.test');
+    expect(value).toContain('me\\@evil\\.test');
+    // every occurrence, the one in the path included
+    expect(value).not.toMatch(/www\.|me@/);
   });
 
   it('escapes the tilde tildify puts at the front of a home-relative path', async () => {

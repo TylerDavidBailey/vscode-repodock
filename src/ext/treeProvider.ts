@@ -228,6 +228,16 @@ function flatList(repos: readonly RepoInfo[]): RepoNode[] {
   }));
 }
 
+/**
+ * Appends a name or path taken off the disk so that it shows exactly as it is. `appendText`
+ * escapes markdown syntax but leaves a bare `www.example.com`, `https://`, or email address
+ * for the renderer to turn into a link, which an escaped `.`, `:`, or `@` prevents.
+ */
+function appendLiteral(tooltip: vscode.MarkdownString, text: string): void {
+  const escaped = new vscode.MarkdownString().appendText(text).value;
+  tooltip.appendMarkdown(escaped.replace(/[.:@]/g, '\\$&'));
+}
+
 function repoTooltip(
   repo: RepoInfo,
   state: GitState | undefined,
@@ -236,18 +246,18 @@ function repoTooltip(
   isPinned: boolean,
 ): vscode.MarkdownString {
   // repo names, paths, and branch names come from the filesystem; append them as
-  // text so markdown in them can't inject formatting or links into the tooltip
+  // literal text so markdown in them can't inject formatting or links into the tooltip
   const tooltip = new vscode.MarkdownString();
   tooltip.appendMarkdown('**');
-  tooltip.appendText(repo.name);
+  appendLiteral(tooltip, repo.name);
   const flags = [isCurrent ? 'open in this window' : '', isPinned ? 'pinned' : '']
     .filter(Boolean)
     .join(', ');
   tooltip.appendMarkdown(`**${flags ? ` — ${flags}` : ''}\n\n`);
-  tooltip.appendText(tildify(repo.path));
+  appendLiteral(tooltip, tildify(repo.path));
   if (state) {
     tooltip.appendMarkdown('\n\nBranch: ');
-    tooltip.appendText(state.branch);
+    appendLiteral(tooltip, state.branch);
     tooltip.appendMarkdown(`${state.detached ? ' (detached)' : ''}  \n`);
     const dirty = state.changes + state.untracked;
     tooltip.appendMarkdown(

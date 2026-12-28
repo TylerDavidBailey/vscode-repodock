@@ -1097,6 +1097,34 @@ export const scenarios = [
     },
   },
   {
+    id: 'address-in-name',
+    kind: 'edge',
+    title: 'A repo or branch named like a web or email address shows as text in the tooltip',
+    settings: { 'repodock.directories': ['~/addresses'] },
+    async run(ui, assert) {
+      const root = ui.fixture('addresses');
+      const branches = { 'www.example.com': 'me@example.com', 'http:__x.example': 'www.x.example' };
+      fs.rmSync(root, { recursive: true, force: true });
+      try {
+        for (const [name, branch] of Object.entries(branches)) {
+          execFileSync('git', ['init', '-q', '-b', branch, path.join(root, name)]);
+        }
+        await ui.command('RepoDock: Refresh');
+        for (const [name, branch] of Object.entries(branches)) {
+          await ui.eventually(async () => {
+            const { text, html } = await ui.tooltip(name);
+            assert.ok(text.includes(`~/addresses/${name}`), text);
+            assert.ok(text.includes(`Branch: ${branch}`), text);
+            assert.doesNotMatch(html, /<a\b/);
+          });
+        }
+        await ui.shot('address-in-name');
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  },
+  {
     id: 'broken-git-dir',
     kind: 'edge',
     title: 'A folder with an empty .git reports no status, not that of the repo around it',
