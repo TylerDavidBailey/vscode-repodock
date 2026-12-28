@@ -31,8 +31,7 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
   /** The rows of pinned repos, which take their own id prefix. A repo has one row only. */
   private readonly pinnedRows = new Set<RepoNode>();
   private readonly parents = new Map<TreeNode, TreeNode>();
-  /** What the stores held at the latest render, to notice a change made in another window. */
-  private renderedPins: ReadonlySet<string> = new Set();
+  /** The times the rows show, to notice an open made in another window. */
   private renderedRecency: ReadonlyMap<string, number> = new Map();
   private readonly subscriptions: vscode.Disposable[];
 
@@ -73,16 +72,20 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
    *
    * Everything is redrawn only when a row has to move, because that closes a context menu
    * the user may have come back with. Otherwise the rows with a new last-opened time are
-   * refreshed on their own. Contents are compared, not identity: VS Code replaces all that
-   * an extension stored after any write to it, such as a fold.
+   * refreshed on their own. What the rows show is compared, not the stores' identity: VS
+   * Code replaces all that an extension stored after any write to it, such as a fold.
    */
   syncWithStores(): void {
     if (!this.roots) return;
     const recency = this.recency.all();
+    const pins = this.pins.all();
+    const isPinChanged = [...this.repoNodes].some(
+      ([key, node]) => pins.has(key) !== this.pinnedRows.has(node),
+    );
     const isReordered =
       getConfig().layout === 'recent' &&
       !isDeepStrictEqual(this.openedOrder(this.renderedRecency), this.openedOrder(recency));
-    if (isReordered || !isDeepStrictEqual(this.renderedPins, this.pins.all())) {
+    if (isPinChanged || isReordered) {
       this.rebuild();
       return;
     }
@@ -94,8 +97,9 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
 
   /** The keys of the repos the recent layout sorts by time, most recent first. */
   private openedOrder(recency: ReadonlyMap<string, number>): string[] {
+    const isSorted = (node?: RepoNode) => node !== undefined && !this.pinnedRows.has(node);
     return [...recency]
-      .filter(([key]) => this.repoNodes.has(key) && !this.renderedPins.has(key))
+      .filter(([key]) => isSorted(this.repoNodes.get(key)))
       .sort(([, a], [, b]) => b - a)
       .map(([key]) => key);
   }
@@ -153,7 +157,6 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
     const repos = this.model.visibleRepos();
     const pinnedKeys = this.pins.all();
     const recency = this.recency.all();
-    this.renderedPins = pinnedKeys;
     this.renderedRecency = recency;
     const pinned = flatList(pinnedRepos(repos, pinnedKeys));
     // a nested repo whose parent is pinned stays down here, placed by its folders

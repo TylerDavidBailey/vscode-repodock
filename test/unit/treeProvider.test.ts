@@ -336,6 +336,16 @@ describe('re-rendering', () => {
     expect(redraws).toHaveBeenCalledExactlyOnceWith(undefined);
   });
 
+  it('ignores a pin another window gave to a repo that this one does not list', async () => {
+    const { provider, pins } = await render([api]);
+    provider.getChildren();
+    const redraws = vi.fn();
+    provider.onDidChangeTreeData(redraws);
+    await pins.pin(web.path);
+    provider.syncWithStores();
+    expect(redraws).not.toHaveBeenCalled();
+  });
+
   it('refreshes one row, not the tree, after an open elsewhere that moves no row', async () => {
     const { provider, recency } = await render();
     provider.getChildren();
