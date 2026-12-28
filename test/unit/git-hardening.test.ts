@@ -329,7 +329,7 @@ describePosix('reading the status of a repository that carries its own config', 
     await forceFilter(repo, 'lfs');
     vi.stubEnv('GIT_CONFIG_GLOBAL', globalConfig);
     try {
-      expect(await readGitState(repo)).toBeUndefined();
+      expect(await readGitState(repo)).toMatchObject({ branch: 'main' });
     } finally {
       vi.unstubAllEnvs();
     }

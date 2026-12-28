@@ -78,43 +78,34 @@ describe('which filter drivers get switched off', () => {
   });
 
   it.each([
-    ['as a setting', 'lfs.extension.evil.clean\nrun-me'],
-    ['in another case', 'lfs.Extension.evil.clean\nrun-me'],
+    ['an extension', 'lfs.extension.evil.clean\nrun-me'],
+    ['an extension in another case', 'lfs.Extension.evil.clean\nrun-me'],
     // older versions of Git LFS read the config as lines, so this is a setting to them
-    ['on a line inside a value', 'some.thing\nx\nlfs.extension.evil.clean=run-me'],
-  ])('reports no status when the repository sets a Git LFS extension %s', async (_, entry) => {
-    replies = [{ stdout: ['local', entry].join(NUL) + NUL }, { stdout: STATUS }];
-    expect(await readGitState('/repo')).toBeUndefined();
-    expect(calls()).toHaveLength(1);
-  });
-
-  it('keeps the status of a repository that only mentions an extension', async () => {
-    const entry = 'alias.show\nconfig lfs.extension.mine.clean';
-    replies = [{ stdout: ['local', entry].join(NUL) + NUL }, { stdout: STATUS }];
-    expect(await readGitState('/repo')).toMatchObject({ branch: 'main' });
-  });
-
-  it.each([
-    ['as a setting', 'lfs.storage\n/somewhere/else'],
-    ['on a line inside a value', 'some.thing\nx\nLFS.storage=/somewhere/else'],
-  ])('blanks a Git LFS storage directory the repository sets %s', async (_, entry) => {
-    replies = [{ stdout: ['local', entry].join(NUL) + NUL }, { stdout: STATUS }];
-    expect(await readGitState('/repo')).toMatchObject({ branch: 'main' });
-    expect(calls()[1]).toContain('-c lfs.storage= ');
-  });
-
-  it("leaves the user's own Git LFS storage directory alone", async () => {
-    replies = [{ stdout: ['global', 'lfs.storage\n/my/lfs'].join(NUL) + NUL }, { stdout: STATUS }];
-    expect(await readGitState('/repo')).toMatchObject({ branch: 'main' });
-    expect(calls()[1]).not.toContain('lfs.storage');
-  });
-
-  it("keeps working when the Git LFS extension is the user's own", async () => {
+    ['an extension on a line inside a value', 'some.thing\nx\nlfs.extension.evil.clean=run-me'],
+    // and older ones still lowercase the key the way Go does, which makes this an `i`
+    ['an extension spelled with a dotted capital I', 'lfs.extens\u0130on.evil.clean\nrun-me'],
+    ['a storage directory', 'lfs.storage\n/somewhere/else'],
+    ['a storage directory on a line', 'some.thing\nx\nLFS.storage=/somewhere/else'],
+  ])("blanks the user's own drivers when the repository sets %s", async (_, entry) => {
     replies = [
-      { stdout: ['global', 'lfs.extension.mine.clean\nrun-me'].join(NUL) + NUL },
+      { stdout: ['global', 'filter.lfs.process\ngit-lfs', 'local', entry].join(NUL) + NUL },
       { stdout: STATUS },
     ];
     expect(await readGitState('/repo')).toMatchObject({ branch: 'main' });
+    expect(calls()[1]).toContain('-c filter.lfs.process= ');
+  });
+
+  it.each([
+    ['the setting is their own', 'global', 'lfs.extension.mine.clean\nrun-me'],
+    ['the repository only mentions one', 'local', 'alias.show\nconfig lfs.extension.mine.clean'],
+    ['the repository sets something harmless', 'local', 'lfs.url\nhttps://example.com/\u0130'],
+  ])("keeps the user's own drivers when %s", async (_, scope, entry) => {
+    replies = [
+      { stdout: ['global', 'filter.lfs.process\ngit-lfs', scope, entry].join(NUL) + NUL },
+      { stdout: STATUS },
+    ];
+    expect(await readGitState('/repo')).toMatchObject({ branch: 'main' });
+    expect(calls()[1]).not.toContain('filter.');
   });
 
   it('treats every driver as untrusted on a git too old to report scopes', async () => {

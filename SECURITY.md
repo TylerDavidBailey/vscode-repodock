@@ -36,9 +36,10 @@ reporting instead: open the repository's **Security** tab, then choose
   - blanks every filter driver (`filter.<name>.clean` and `.process`) that the repository
     or its worktree config defines, leaving drivers from the user's own global and system
     config in place. A repository whose driver cannot be blanked by name (the name is empty,
-    holds a `=`, or is not valid UTF-8) gets no status, and neither does one that sets a Git
-    LFS extension (`lfs.extension.*`), a command that the user's own Git LFS would run. An
-    `lfs.storage` set there is blanked, because LFS writes copies of files to that directory;
+    holds a `=`, or is not valid UTF-8) gets no status. In a repository that sets a Git LFS
+    extension (`lfs.extension.*`) or storage directory (`lfs.storage`), the user's own
+    drivers are blanked too, because the user's Git LFS would run the one and write to the
+    other;
   - passes `--ignore-submodules=dirty`, so git does not run inside a submodule under that
     submodule's config;
   - runs with `GIT_OPTIONAL_LOCKS=0`, so the index is never rewritten. That is also what
@@ -51,8 +52,8 @@ reporting instead: open the repository's **Security** tab, then choose
   folder therefore cannot be picked up in place of the real one. Git gets a `PATH` without
   those entries too, so a repository cannot supply a program that git or a filter looks up.
 - Repository names, paths, and branch names are shown as plain text. In tooltips they are
-  appended as text rather than markdown, and tooltips are not trusted markdown, so a
-  crafted name cannot produce a link or run a command. Notifications do render links, so
+  appended as text rather than markdown, with bare web addresses broken up, and tooltips
+  are not trusted markdown, so a crafted name cannot produce a link or run a command. Notifications do render links, so
   every message that holds a name goes through `withoutLinks` (`src/core/messages.ts`).
 - In Restricted Mode, which VS Code applies to an untrusted workspace, it ignores
   `repodock.directories`, `repodock.exclude`, and `repodock.maxDepth` when those settings
@@ -62,3 +63,8 @@ reporting instead: open the repository's **Security** tab, then choose
 
 What is out of scope: a repository's working tree is still read by git, so RepoDock
 inherits git's own handling of a malformed index or object. Keep git up to date.
+
+Git LFS that the user set up globally does run in other repositories, as it does for any
+`git status`, and keeps a copy of each file it filters under the repository's `.git/lfs`. A
+repository that makes that folder a symlink sends those copies, named by their hash,
+elsewhere.

@@ -301,21 +301,17 @@ function isOverridableName(name: string): boolean {
 }
 
 /**
- * Finds a Git LFS extension in one `key\nvalue` config entry. An extension
- * (`lfs.extension.<name>.clean`) is a shell command that `git lfs` runs while it filters a
- * file, and it takes the setting from the repository's config. So the user's own LFS
- * driver, which stays live, would run a command the repository chose.
+ * Finds a setting that steers Git LFS in one `key\nvalue` config entry. The user's own LFS
+ * driver stays live, and takes two dangerous settings from the repository's config:
+ * `lfs.extension.<name>.clean`, a shell command to run on each file, and `lfs.storage`, the
+ * directory to write a copy of each file to.
  *
  * Every line of the value is searched as well as the key: Git LFS before 3.5 or so reads the
- * config as plain lines, so a line inside any setting's value can be an extension of its own.
+ * config as plain lines, so a line inside any setting's value can be a setting of its own.
+ * A key with a character outside ASCII counts too, since Git LFS before 2.4 or so
+ * lowercases keys, and `İ` becomes a plain `i`.
  */
-const LFS_EXTENSION = /^lfs\.extension\./im;
-
-/**
- * Finds `lfs.storage` the same way. It names the directory where the user's own LFS driver
- * keeps a copy of each file it filters, which can be anywhere.
- */
-const LFS_STORAGE = /^lfs\.storage(?:=|$)/im;
+const STEERS_LFS = /^lfs\.(?:extension\.|storage(?:=|$)|[^=\n]*[^\n\p{ASCII}])/imu;
 
 /**
  * The `-c` arguments that switch off every filter driver a repository defines for itself,
@@ -332,9 +328,8 @@ const LFS_STORAGE = /^lfs\.storage(?:=|$)/im;
  * the user installed, such as Git LFS, and blanking them would report every LFS file as
  * modified. A repository that sets LFS up in its own config (`git lfs install --local`) is
  * indistinguishable from a hostile one, so its driver is blanked and such a file can be
- * counted as changed when only its timestamp moved. A trusted driver can still be steered
- * by the repository's config. One that sets an LFS extension gets no status, and one that
- * sets `lfs.storage` has it blanked, which sends the copies back to its own `.git/lfs`.
+ * counted as changed when only its timestamp moved. The same goes for every driver, the
+ * user's own included, in a repository whose config steers Git LFS.
  */
 async function untrustedFilterOverrides(
   git: string,
@@ -352,15 +347,16 @@ async function untrustedFilterOverrides(
   if (run.exitCode !== undefined) return { failure: FAILED };
 
   const fields = run.stdout.split('\0').filter((field) => field !== '');
-  const drivers = new Set<string>();
-  const args: string[] = [];
+  const trusted: string[] = [];
+  const untrusted: string[] = [];
   for (let index = 0; index < fields.length; index += hasScopes ? 2 : 1) {
-    const scope = hasScopes ? fields[index] : undefined;
-    const entry = fields[index + (hasScopes ? 1 : 0)] ?? '';
-    if (scope !== undefined && TRUSTED_SCOPES.has(scope)) continue;
-    // without scopes every driver is switched off, so there is none left to steer
-    if (hasScopes && LFS_EXTENSION.test(entry)) return { failure: FAILED };
-    if (LFS_STORAGE.test(entry)) args.push('-c', 'lfs.storage=');
+    const isTrusted = hasScopes && TRUSTED_SCOPES.has(fields[index] ?? '');
+    (isTrusted ? trusted : untrusted).push(fields[index + (hasScopes ? 1 : 0)] ?? '');
+  }
+  if (untrusted.some((entry) => STEERS_LFS.test(entry))) untrusted.push(...trusted);
+
+  const drivers = new Set<string>();
+  for (const entry of untrusted) {
     const [key = ''] = entry.split('\n', 1);
     if (!key.startsWith('filter.')) continue;
     // `filter.<name>.<variable>`, where the name can hold dots and any other character, so
@@ -372,14 +368,19 @@ async function untrustedFilterOverrides(
     if (!isOverridableName(name)) return { failure: FAILED };
     drivers.add(name);
   }
-  for (const name of drivers) {
-    args.push('-c', `filter.${name}.clean=`);
-    args.push('-c', `filter.${name}.smudge=`);
-    args.push('-c', `filter.${name}.process=`);
-    // a driver marked required fails the whole status once its command is blank
-    args.push('-c', `filter.${name}.required=false`);
-  }
-  return { args };
+  return {
+    args: [...drivers].flatMap((name) => [
+      '-c',
+      `filter.${name}.clean=`,
+      '-c',
+      `filter.${name}.smudge=`,
+      '-c',
+      `filter.${name}.process=`,
+      // a driver marked required fails the whole status once its command is blank
+      '-c',
+      `filter.${name}.required=false`,
+    ]),
+  };
 }
 
 /**
