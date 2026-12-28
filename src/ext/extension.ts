@@ -104,24 +104,24 @@ export function activate(context: vscode.ExtensionContext): RepoDockApi {
   // git state and the repo list go stale while the window is unfocused (commits or fresh
   // clones from a terminal), so refresh whenever the user comes back — deliberately not
   // via refreshWithProgress, since the user didn't ask for these
-  let pendingRebuild: NodeJS.Timeout | undefined;
+  let pendingSync: NodeJS.Timeout | undefined;
   context.subscriptions.push(
     vscode.window.onDidChangeWindowState((event) => {
       if (!event.focused) return;
-      clearTimeout(pendingRebuild);
-      pendingRebuild = setTimeout(() => {
-        provider.rebuildIfStoresChanged();
+      clearTimeout(pendingSync);
+      pendingSync = setTimeout(() => {
+        provider.syncWithStores();
       }, FOCUS_CLICK_MS);
       void model.refreshIfStale();
     }),
     view.onDidChangeVisibility((event) => {
       if (!event.visible) return;
-      provider.rebuildIfStoresChanged();
+      provider.syncWithStores();
       void model.refreshIfStale();
     }),
     {
       dispose: () => {
-        clearTimeout(pendingRebuild);
+        clearTimeout(pendingSync);
       },
     },
   );

@@ -32,8 +32,8 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
   private readonly pinnedRows = new Set<RepoNode>();
   private readonly parents = new Map<TreeNode, TreeNode>();
   /** What the stores held at the latest render, to notice a change made in another window. */
-  private renderedPins?: ReadonlySet<string>;
-  private renderedRecency?: ReadonlyMap<string, number>;
+  private renderedPins: ReadonlySet<string> = new Set();
+  private renderedRecency: ReadonlyMap<string, number> = new Map();
   private readonly subscriptions: vscode.Disposable[];
 
   constructor(
@@ -68,19 +68,36 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
   }
 
   /**
-   * Re-renders only when a pin or an open in another window changed what the rows were
-   * built from. Every window shares the stores, but VS Code does not announce a change to
-   * them, so call this when the user comes back to the window.
+   * Shows what another window changed in the stores: a pin or an open. Every window shares
+   * them, but VS Code does not announce a change, so call this when the user comes back.
    *
-   * Contents are compared, not identity: VS Code replaces everything an extension stored
-   * after any write to it, such as a fold, and a needless redraw closes an open menu.
+   * Everything is redrawn only when a row has to move, because that closes a context menu
+   * the user may have come back with. Otherwise the rows with a new last-opened time are
+   * refreshed on their own. Contents are compared, not identity: VS Code replaces all that
+   * an extension stored after any write to it, such as a fold.
    */
-  rebuildIfStoresChanged(): void {
+  syncWithStores(): void {
     if (!this.roots) return;
-    const isCurrent =
-      isDeepStrictEqual(this.renderedPins, this.pins.all()) &&
-      isDeepStrictEqual(this.renderedRecency, this.recency.all());
-    if (!isCurrent) this.rebuild();
+    const recency = this.recency.all();
+    const isReordered =
+      getConfig().layout === 'recent' &&
+      !isDeepStrictEqual(this.openedOrder(this.renderedRecency), this.openedOrder(recency));
+    if (isReordered || !isDeepStrictEqual(this.renderedPins, this.pins.all())) {
+      this.rebuild();
+      return;
+    }
+    for (const [key, node] of this.repoNodes) {
+      if (this.renderedRecency.get(key) !== recency.get(key)) this.changeEmitter.fire(node);
+    }
+    this.renderedRecency = recency;
+  }
+
+  /** The keys of the listed repos that were ever opened, most recent first. */
+  private openedOrder(recency: ReadonlyMap<string, number>): string[] {
+    return [...recency]
+      .filter(([key]) => this.repoNodes.has(key))
+      .sort(([, a], [, b]) => b - a)
+      .map(([key]) => key);
   }
 
   getTreeItem(node: TreeNode): vscode.TreeItem {
