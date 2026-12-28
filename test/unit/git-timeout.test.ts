@@ -65,7 +65,8 @@ describe('loadGitStates on git failures', () => {
       expect(options).toContain('-c core.hooksPath=/dev/null');
       // the variable, not `-c protocol.allow=never`, which a repository can override
       const { env } = settings as { env?: NodeJS.ProcessEnv };
-      expect(env?.GIT_ALLOW_PROTOCOL).toBe('none');
+      // random, because a repository can name any transport it can guess
+      expect(env?.GIT_ALLOW_PROTOCOL).toMatch(/^none-[0-9a-f-]{36}$/);
     }
   });
 

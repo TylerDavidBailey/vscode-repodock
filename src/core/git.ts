@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createLimiter } from './limit';
@@ -24,8 +25,9 @@ const gitLimit = createLimiter(MAX_CONCURRENT_GIT);
  *   `git status` can reach fires on an index write, which `gitEnvironment` turns off.
  * - `--no-pager` keeps `core.pager` out of it.
  *
- * `gitEnvironment` closes the fetch route, which config alone cannot. Filter drivers are the remaining route and need the repository's config to be read
- * first: see `untrustedFilterOverrides`.
+ * `gitEnvironment` closes the fetch route, which config alone cannot. Filter drivers are
+ * the remaining route and need the repository's config to be read first: see
+ * `untrustedFilterOverrides`.
  */
 const HARDENING_ARGS: readonly string[] = [
   '--no-pager',
@@ -58,21 +60,47 @@ const REPOSITORY_VARIABLES: ReadonlySet<string> = new Set([
   'GIT_WORK_TREE',
 ]);
 
+/**
+ * A transport name no repository can have. Whatever `GIT_ALLOW_PROTOCOL` holds is allowed,
+ * and a repository's config can name any transport, the empty one included
+ * (`remote.<name>.vcs`), for git to run as `git-remote-<name>`. So the only value that
+ * allows nothing is one the repository's author could not have guessed.
+ */
+const NO_PROTOCOL = `none-${randomUUID()}`;
+
+/**
+ * The directories git must not look above when it searches for the repository. Git compares
+ * them with the resolved path, and a scan root can be a symlink, so both parents are given.
+ */
+async function ceilingDirectories(repoPath: string): Promise<string[]> {
+  // a path that does not resolve is left for git to fail on
+  const resolved = await fs.realpath(repoPath).catch(() => repoPath);
+  return [...new Set([path.dirname(repoPath), path.dirname(resolved)])];
+}
+
 /** The environment every git call runs in: the editor's own, plus what keeps git passive. */
-function gitEnvironment(repoPath: string): NodeJS.ProcessEnv {
-  const inherited = Object.entries(process.env).filter(([name]) => !REPOSITORY_VARIABLES.has(name));
+function gitEnvironment(ceilings: readonly string[]): NodeJS.ProcessEnv {
+  const inherited = Object.entries(process.env)
+    .filter(([name]) => !REPOSITORY_VARIABLES.has(name))
+    .map(([name, value = '']): [string, string] => [
+      name,
+      // Windows spells it `Path`. Git runs in the repository, so a relative entry would
+      // have it find its helpers, and the user's own filters, among the repository's files.
+      name.toUpperCase() === 'PATH'
+        ? absoluteEntries(value, process.platform).join(path.delimiter)
+        : value,
+    ]);
   return {
     ...Object.fromEntries(inherited),
     // Keeps git from looking above the repository. The scanner lists a folder for having a
     // `.git` entry, and when that entry is empty or broken git would walk up and report
     // the state of whichever repository contains the folder.
-    GIT_CEILING_DIRECTORIES: path.dirname(repoPath),
-    // Refuses every transport, since no protocol has this name. A repository can declare
-    // itself a partial clone, and git then fetches a missing object on demand, through
-    // `core.sshCommand`, `remote.<name>.uploadpack`, or an `ext::` URL, all of them shell
-    // commands. This is a variable because it beats every config setting: a repository
+    GIT_CEILING_DIRECTORIES: ceilings.join(path.delimiter),
+    // Refuses every transport. A repository can declare itself a partial clone, and git
+    // then fetches a missing object on demand, through `core.sshCommand`,
+    // `remote.<name>.uploadpack`, or an `ext::` URL, all of them shell commands. This is a variable because it beats every config setting: a repository
     // that sets `protocol.<name>.allow` itself overrides `-c protocol.allow=never`.
-    GIT_ALLOW_PROTOCOL: 'none',
+    GIT_ALLOW_PROTOCOL: NO_PROTOCOL,
     // `git status` refreshes the index by default, taking `.git/index.lock` while it
     // does. This runs in the background on every window focus across every repo, so
     // it would race the user's own git commands and fail them with "index.lock
@@ -95,13 +123,29 @@ export function executableNames(name: string, platform: NodeJS.Platform): string
 }
 
 /**
+ * The entries of a `PATH` value that do not depend on the current directory. An empty entry
+ * means the current directory, and a trailing `:` is enough to have one.
+ */
+function absoluteEntries(searchPath: string, platform: NodeJS.Platform): string[] {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  return searchPath
+    .split(pathApi.delimiter)
+    .filter((entry) => pathApi.isAbsolute(unquoted(entry, platform)));
+}
+
+/** Windows allows a `PATH` entry to be wrapped in quotes. */
+function unquoted(entry: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' ? entry.replace(/^"(.*)"$/, '$1') : entry;
+}
+
+/**
  * Finds an executable on `searchPath` and returns its absolute path, or undefined.
  *
  * Git is started by this absolute path, never by the bare name `git`. Handed a bare name,
  * Windows looks in the process's current directory before `PATH`, and VS Code's current
  * directory can be a folder the user opened, so a `git.exe` dropped into a project would
- * run in place of the real one. POSIX does the same for an empty or relative `PATH` entry
- * (a trailing `:` is enough). Entries that are not absolute are skipped for that reason.
+ * run in place of the real one. POSIX does the same for an empty or relative `PATH` entry,
+ * so those are skipped.
  */
 export async function resolveExecutable(
   name: string,
@@ -109,10 +153,8 @@ export async function resolveExecutable(
   platform: NodeJS.Platform = process.platform,
 ): Promise<string | undefined> {
   const pathApi = platform === 'win32' ? path.win32 : path.posix;
-  for (const entry of (searchPath ?? '').split(pathApi.delimiter)) {
-    // Windows allows a PATH entry to be wrapped in quotes
-    const directory = platform === 'win32' ? entry.replace(/^"(.*)"$/, '$1') : entry;
-    if (!pathApi.isAbsolute(directory)) continue;
+  for (const entry of absoluteEntries(searchPath ?? '', platform)) {
+    const directory = unquoted(entry, platform);
     for (const fileName of executableNames(name, platform)) {
       const candidate = pathApi.join(directory, fileName);
       try {
@@ -189,13 +231,14 @@ interface GitRun {
 }
 
 /** Runs git once in a repository with the hardening applied. Never rejects. */
-function runGit(git: string, repoPath: string, args: readonly string[]): Promise<GitRun> {
+async function runGit(git: string, repoPath: string, args: readonly string[]): Promise<GitRun> {
+  const env = gitEnvironment(await ceilingDirectories(repoPath));
   return new Promise((resolve) => {
     try {
       execFile(
         git,
         [...HARDENING_ARGS, '-C', repoPath, ...args],
-        { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, env: gitEnvironment(repoPath) },
+        { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, env },
         (error: Error | null, stdout: string) => {
           if (!error) {
             resolve({ stdout });
@@ -218,6 +261,19 @@ function runGit(git: string, repoPath: string, args: readonly string[]): Promise
       resolve({ stdout: '', failure: FAILED });
     }
   });
+}
+
+/**
+ * Whether git answers for the repository at `repoPath` itself, not for one around it.
+ * `GIT_CEILING_DIRECTORIES` sees to that, except below a directory whose name holds the
+ * character that separates the entries of that list, which has no escape.
+ */
+async function isOwnRepository(git: string, repoPath: string): Promise<boolean> {
+  const ceilings = await ceilingDirectories(repoPath);
+  if (!ceilings.some((ceiling) => ceiling.includes(path.delimiter))) return true;
+  // the way up to the top of the working tree, which is empty at the top
+  const run = await runGit(git, repoPath, ['rev-parse', '--show-cdup']);
+  return !run.failure && run.exitCode === undefined && run.stdout.trim() === '';
 }
 
 /** Git exits with this for an option it does not know, here `--show-scope` before 2.26. */
@@ -327,6 +383,7 @@ async function untrustedFilterOverrides(
 function runGitStatus(git: string | undefined, repoPath: string): Promise<GitStatusResult> {
   if (git === undefined) return Promise.resolve({ gitMissing: true, timedOut: false });
   return gitLimit(async () => {
+    if (!(await isOwnRepository(git, repoPath))) return FAILED;
     const overrides = await untrustedFilterOverrides(git, repoPath);
     if ('failure' in overrides) return overrides.failure;
     const run = await runGit(git, repoPath, [

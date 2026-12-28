@@ -64,6 +64,27 @@ async function dropHeadTree(repo: string): Promise<void> {
   await fs.rm(path.join(repo, '.git', 'objects', tree.slice(0, 2), tree.slice(2)));
 }
 
+/**
+ * Runs `check` with a git that predates `GIT_NO_LAZY_FETCH`, which leaves only the protocol
+ * setting to stop a fetch: a shim drops the variable before running the real git.
+ */
+async function withOldGit(check: () => Promise<void>): Promise<void> {
+  const bin = path.join(sandbox, 'old-git');
+  const real = await resolveExecutable('git');
+  await fs.mkdir(bin, { recursive: true });
+  await fs.writeFile(
+    path.join(bin, 'git'),
+    `#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec '${real}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+  try {
+    await check();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
+
 const didRun = () =>
   fs.access(marker).then(
     () => true,
@@ -218,11 +239,9 @@ describePosix('reading the status of a repository that carries its own config', 
   });
 
   it.each([
-    ['by itself', {}],
-    // stands in for a git that predates GIT_NO_LAZY_FETCH, which has only the protocol
-    // setting to stop it: the shim drops the variable before running the real git
-    ['with a git that does not know GIT_NO_LAZY_FETCH', { isOldGit: true }],
-  ])('does not fetch through an ext:: URL the repository allows %s', async (label, options) => {
+    ['by itself', (check: () => Promise<void>) => check()],
+    ['with a git that does not know GIT_NO_LAZY_FETCH', withOldGit],
+  ])('does not fetch through an ext:: URL the repository allows %s', async (label, run) => {
     const repo = await makeRepo(`lazy-ext-${label.length}`);
     git(repo, 'config', 'extensions.partialClone', 'origin');
     git(repo, 'config', 'remote.origin.url', `ext::touch ${marker}`);
@@ -230,22 +249,54 @@ describePosix('reading the status of a repository that carries its own config', 
     git(repo, 'config', 'protocol.ext.allow', 'always');
     await dropHeadTree(repo);
 
-    const previous = process.env.PATH;
-    if ('isOldGit' in options) {
-      const bin = path.join(sandbox, 'old-git');
-      const real = await resolveExecutable('git');
-      await fs.mkdir(bin);
-      await fs.writeFile(
-        path.join(bin, 'git'),
-        `#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec '${real}' "$@"\n`,
-        { mode: 0o755 },
-      );
-      process.env.PATH = `${bin}:${previous}`;
-    }
-    try {
+    await run(async () => {
       expect(await readGitState(repo)).toBeUndefined();
+    });
+    expect(await didRun()).toBe(false);
+  });
+
+  // GIT_ALLOW_PROTOCOL allows whatever it names, so a fixed value is a name to guess, and
+  // an empty one allows the transport whose name is empty
+  it.each([
+    ['url', 'none::x', 'none'],
+    ['vcs', 'none', 'none'],
+    ['vcs', '', ''],
+  ])(
+    'does not start a remote helper named by remote.origin.%s = "%s"',
+    async (key, value, helper) => {
+      const bin = path.join(sandbox, 'helpers');
+      await fs.mkdir(bin, { recursive: true });
+      await fs.writeFile(path.join(bin, `git-remote-${helper}`), `#!/bin/sh\n${trap('true')}\n`, {
+        mode: 0o755,
+      });
+      const repo = await makeRepo(`helper-${key}-${helper}`);
+      git(repo, 'config', 'extensions.partialClone', 'origin');
+      git(repo, 'config', 'remote.origin.url', 'unused');
+      git(repo, 'config', 'remote.origin.promisor', 'true');
+      git(repo, 'config', `remote.origin.${key}`, value);
+      await dropHeadTree(repo);
+      vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+      await withOldGit(async () => {
+        expect(await readGitState(repo)).toBeUndefined();
+      });
+      expect(await didRun()).toBe(false);
+    },
+  );
+
+  it('does not let the repository supply a program that a trusted filter looks up on PATH', async () => {
+    const globalConfig = path.join(sandbox, 'tool.gitconfig');
+    await fs.writeFile(globalConfig, '[filter "tool"]\n\tclean = repodock-test-tool\n');
+    const repo = await makeRepo('relative-path');
+    await fs.writeFile(path.join(repo, 'repodock-test-tool'), `#!/bin/sh\n${trap('cat')}\n`, {
+      mode: 0o755,
+    });
+    await forceFilter(repo, 'tool');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', globalConfig);
+    vi.stubEnv('PATH', `${process.env.PATH}:`);
+    try {
+      await readGitState(repo);
     } finally {
-      process.env.PATH = previous;
+      vi.unstubAllEnvs();
     }
     expect(await didRun()).toBe(false);
   });

@@ -225,6 +225,28 @@ describe('which repository readGitState answers for', () => {
     expect((await readGitState(outer))?.branch).toBe('main');
     expect(await readGitState(inner)).toBeUndefined();
   });
+
+  it('does the same when the folder is reached through a symlink', async (context) => {
+    const outer = path.join(dir, 'linked-outer');
+    const link = path.join(dir, 'link');
+    execFileSync('git', ['init', '-q', '-b', 'main', outer]);
+    await fs.mkdir(path.join(outer, 'inner', '.git'), { recursive: true });
+    try {
+      await fs.symlink(path.join(outer, 'inner'), link);
+    } catch {
+      context.skip(); // Windows without the right to create symlinks
+    }
+    expect(await readGitState(link)).toBeUndefined();
+  });
+
+  it('does the same below a folder whose name holds the PATH separator', async () => {
+    const parent = path.join(dir, `a${path.delimiter}b`);
+    const outer = path.join(parent, 'outer');
+    await fs.mkdir(path.join(outer, 'inner', '.git'), { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main', outer]);
+    expect((await readGitState(outer))?.branch).toBe('main');
+    expect(await readGitState(path.join(outer, 'inner'))).toBeUndefined();
+  });
 });
 
 describe('loadGitStates', () => {
