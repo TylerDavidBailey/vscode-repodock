@@ -368,6 +368,20 @@ describe('re-rendering', () => {
     expect(redraws).toHaveBeenLastCalledWith(undefined);
   });
 
+  it('does not redraw the recent layout after an open of a pinned repo, sorted by name', async () => {
+    state.config.set('layout', 'recent');
+    const { provider, pins, recency } = await render([api, web]);
+    await pins.pin(api.path);
+    await openInOrder(recency, [api, web]);
+    provider.getChildren();
+    const redraws = vi.fn();
+    provider.onDidChangeTreeData(redraws);
+
+    await recency.touch(api.path);
+    provider.syncWithStores();
+    expect(redraws).toHaveBeenCalledExactlyOnceWith(provider.findRepoElement(api.path));
+  });
+
   it('does not redraw on return after a fold, which touches the same storage', async () => {
     const { provider, pins, recency, expansion } = await render();
     await pins.pin(web.path);

@@ -92,10 +92,10 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
     this.renderedRecency = recency;
   }
 
-  /** The keys of the listed repos that were ever opened, most recent first. */
+  /** The keys of the repos the recent layout sorts by time, most recent first. */
   private openedOrder(recency: ReadonlyMap<string, number>): string[] {
     return [...recency]
-      .filter(([key]) => this.repoNodes.has(key))
+      .filter(([key]) => this.repoNodes.has(key) && !this.renderedPins.has(key))
       .sort(([, a], [, b]) => b - a)
       .map(([key]) => key);
   }
