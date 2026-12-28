@@ -69,17 +69,15 @@ const REPOSITORY_VARIABLES: ReadonlySet<string> = new Set([
 const NO_PROTOCOL = `none-${randomUUID()}`;
 
 /**
- * The directories git must not look above when it searches for the repository. Git compares
- * them with the resolved path, and a scan root can be a symlink, so both parents are given.
+ * The directory git must not look above when it searches for the repository. Git resolves
+ * symlinks in it before following the `..`, so for a scan root that is itself a symlink this
+ * is the parent of the folder it points to, which is what git compares. Resolving the path
+ * here instead would have no time limit, and a dead network drive would block it for good.
  */
-async function ceilingDirectories(repoPath: string): Promise<string[]> {
-  // a path that does not resolve is left for git to fail on
-  const resolved = await fs.realpath(repoPath).catch(() => repoPath);
-  return [...new Set([path.dirname(repoPath), path.dirname(resolved)])];
-}
+const ceilingDirectory = (repoPath: string): string => `${repoPath}${path.sep}..`;
 
 /** The environment every git call runs in: the editor's own, plus what keeps git passive. */
-function gitEnvironment(ceilings: readonly string[]): NodeJS.ProcessEnv {
+function gitEnvironment(repoPath: string): NodeJS.ProcessEnv {
   const inherited = Object.entries(process.env)
     .filter(([name]) => !REPOSITORY_VARIABLES.has(name))
     .map(([name, value = '']): [string, string] => [
@@ -95,11 +93,12 @@ function gitEnvironment(ceilings: readonly string[]): NodeJS.ProcessEnv {
     // Keeps git from looking above the repository. The scanner lists a folder for having a
     // `.git` entry, and when that entry is empty or broken git would walk up and report
     // the state of whichever repository contains the folder.
-    GIT_CEILING_DIRECTORIES: ceilings.join(path.delimiter),
+    GIT_CEILING_DIRECTORIES: ceilingDirectory(repoPath),
     // Refuses every transport. A repository can declare itself a partial clone, and git
     // then fetches a missing object on demand, through `core.sshCommand`,
-    // `remote.<name>.uploadpack`, or an `ext::` URL, all of them shell commands. This is a variable because it beats every config setting: a repository
-    // that sets `protocol.<name>.allow` itself overrides `-c protocol.allow=never`.
+    // `remote.<name>.uploadpack`, or an `ext::` URL, all of them shell commands. This is a
+    // variable because it beats every config setting: a repository that sets
+    // `protocol.<name>.allow` itself overrides `-c protocol.allow=never`.
     GIT_ALLOW_PROTOCOL: NO_PROTOCOL,
     // `git status` refreshes the index by default, taking `.git/index.lock` while it
     // does. This runs in the background on every window focus across every repo, so
@@ -231,14 +230,13 @@ interface GitRun {
 }
 
 /** Runs git once in a repository with the hardening applied. Never rejects. */
-async function runGit(git: string, repoPath: string, args: readonly string[]): Promise<GitRun> {
-  const env = gitEnvironment(await ceilingDirectories(repoPath));
+function runGit(git: string, repoPath: string, args: readonly string[]): Promise<GitRun> {
   return new Promise((resolve) => {
     try {
       execFile(
         git,
         [...HARDENING_ARGS, '-C', repoPath, ...args],
-        { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, env },
+        { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, env: gitEnvironment(repoPath) },
         (error: Error | null, stdout: string) => {
           if (!error) {
             resolve({ stdout });
@@ -264,16 +262,20 @@ async function runGit(git: string, repoPath: string, args: readonly string[]): P
 }
 
 /**
- * Whether git answers for the repository at `repoPath` itself, not for one around it.
- * `GIT_CEILING_DIRECTORIES` sees to that, except below a directory whose name holds the
- * character that separates the entries of that list, which has no escape.
+ * The failure to report when git would answer for a repository around `repoPath`, or
+ * undefined when it answers for the one asked about. `GIT_CEILING_DIRECTORIES` sees to that
+ * on its own, except for a path holding the character that separates the entries of that
+ * list, which has no escape.
  */
-async function isOwnRepository(git: string, repoPath: string): Promise<boolean> {
-  const ceilings = await ceilingDirectories(repoPath);
-  if (!ceilings.some((ceiling) => ceiling.includes(path.delimiter))) return true;
-  // the way up to the top of the working tree, which is empty at the top
+async function outerRepositoryFailure(
+  git: string,
+  repoPath: string,
+): Promise<GitStatusResult | undefined> {
+  if (!repoPath.includes(path.delimiter)) return undefined;
+  // prints the way up to the top of the working tree, which is empty at the top
   const run = await runGit(git, repoPath, ['rev-parse', '--show-cdup']);
-  return !run.failure && run.exitCode === undefined && run.stdout.trim() === '';
+  if (run.failure) return run.failure;
+  return run.exitCode === undefined && run.stdout.trim() === '' ? undefined : FAILED;
 }
 
 /** Git exits with this for an option it does not know, here `--show-scope` before 2.26. */
@@ -383,7 +385,8 @@ async function untrustedFilterOverrides(
 function runGitStatus(git: string | undefined, repoPath: string): Promise<GitStatusResult> {
   if (git === undefined) return Promise.resolve({ gitMissing: true, timedOut: false });
   return gitLimit(async () => {
-    if (!(await isOwnRepository(git, repoPath))) return FAILED;
+    const mismatch = await outerRepositoryFailure(git, repoPath);
+    if (mismatch) return mismatch;
     const overrides = await untrustedFilterOverrides(git, repoPath);
     if ('failure' in overrides) return overrides.failure;
     const run = await runGit(git, repoPath, [

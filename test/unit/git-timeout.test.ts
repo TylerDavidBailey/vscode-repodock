@@ -15,7 +15,7 @@ vi.mock('node:child_process', () => ({
     ) => {
       // the repository follows -C, after the options every call starts with
       const repoPath = args[args.indexOf('-C') + 1];
-      if (repoPath === '/slow-repo') {
+      if (repoPath?.endsWith('/slow-repo')) {
         callback(Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }), '');
       } else {
         callback(Object.assign(new Error('not a repository'), { code: 128 }), '');
@@ -36,6 +36,14 @@ describe('loadGitStates on git failures', () => {
     expect(gitMissing).toBe(false);
     expect(results.get('/slow-repo')).toEqual({ state: undefined, timedOut: true });
     expect(results.get('/broken-repo')).toEqual({ state: undefined, timedOut: false });
+  });
+
+  it('marks it for a path that takes the extra check, whose timeout is as transient', async () => {
+    const seen: boolean[] = [];
+    await loadGitStates([`/a${path.delimiter}b/slow-repo`], (_path, _state, timedOut) => {
+      seen.push(timedOut);
+    });
+    expect(seen).toEqual([true]);
   });
 
   it('runs git without optional locks, so a background status never blocks the user', async () => {

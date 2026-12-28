@@ -21,7 +21,7 @@ reporting instead: open the repository's **Security** tab, then choose
 - The published bundle has no runtime npm dependencies.
 - The only external program it runs is git, through `execFile` with no shell: a
   `git config` read, then `git status --porcelain=v2 --branch`, in each repository under
-  the folders the user configured. Below a folder whose name holds the `PATH` separator, a
+  the folders the user configured. For a path that holds the `PATH` separator, a
   `git rev-parse --show-cdup` comes first.
 - It runs git in repositories the user has not opened, so it treats each repository's own
   config as untrusted. A repository unpacked from an archive carries whatever `.git/config`
