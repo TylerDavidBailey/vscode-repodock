@@ -92,6 +92,8 @@ const findWebPlayground = async (ui) =>
 const ownNotifications = async (ui) =>
   (await ui.notifications()).filter((message) => /repodock/i.test(message));
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' });
 
 export const scenarios = [
@@ -1001,6 +1003,28 @@ export const scenarios = [
         // an old timestamp makes git re-read the file, which is when a filter runs
         fs.utimesSync(path.join(filtered, 'tracked.txt'), new Date(0), new Date(0));
 
+        // Drivers whose names are hard to switch off by name: one with no name at all, one
+        // that is not valid UTF-8, and one holding a character that ends a line in
+        // JavaScript. The first two get no status; the third is switched off and does.
+        const named = { 'no-name': [], 'not-utf8': [0x61, 0xff], 'odd-name': [0xe2, 0x80, 0xa8] };
+        for (const [label, bytes] of Object.entries(named)) {
+          const repo = make(label);
+          const name = Buffer.from(bytes);
+          fs.appendFileSync(
+            path.join(repo, '.git', 'config'),
+            Buffer.concat([
+              Buffer.from('[filter "'),
+              name,
+              Buffer.from(`"]\n\tclean = "touch '${marker}'; cat"\n`),
+            ]),
+          );
+          fs.writeFileSync(
+            path.join(repo, '.gitattributes'),
+            Buffer.concat([Buffer.from('* filter='), name, Buffer.from('\n')]),
+          );
+          fs.utimesSync(path.join(repo, 'tracked.txt'), new Date(0), new Date(0));
+        }
+
         // the control: an ordinary git status does run the trap
         try {
           git(monitored, 'status');
@@ -1012,18 +1036,158 @@ export const scenarios = [
 
         await ui.command('RepoDock: Refresh');
         await ui.eventually(async () => {
-          assert.deepEqual(await ui.labels(), ['filter-trap', 'fsmonitor-trap']);
-          // git really ran in both: their branches loaded
-          for (const label of ['filter-trap', 'fsmonitor-trap']) {
+          assert.deepEqual(await ui.labels(), [
+            'filter-trap',
+            'fsmonitor-trap',
+            'no-name',
+            'not-utf8',
+            'odd-name',
+          ]);
+          // git really ran in these: their branches loaded
+          for (const label of ['filter-trap', 'fsmonitor-trap', 'odd-name']) {
             assert.match(await tooltipOf(ui, label), /Branch: main/);
           }
         });
+        for (const label of ['no-name', 'not-utf8']) {
+          assert.doesNotMatch(await tooltipOf(ui, label), /Branch/);
+        }
         // one more full load, so both git calls per repo have certainly happened
         await ui.command('RepoDock: Refresh');
-        await ui.eventually(async () => assert.equal((await ui.rows()).length, 2));
+        await ui.eventually(async () => assert.equal((await ui.rows()).length, 5));
+        await sleep(2000);
         assert.ok(!fs.existsSync(marker), 'RepoDock ran a program named in a repo config');
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  },
+
+  {
+    id: 'link-in-name',
+    kind: 'edge',
+    title: 'A repo named like a command link shows as text in a notification, not as a link',
+    settings: { 'repodock.directories': ['~/links'] },
+    async run(ui, assert) {
+      const name = '[Click me](command:workbench.action.closeWindow)';
+      const repo = ui.fixture(`links/${name}`);
+      const openers = {
+        click: async () => (await ui.row(name)).click(),
+        terminal: async () => {
+          await ui.openContextMenu(name);
+          await ui.chooseMenuItem('Open in Integrated Terminal');
+        },
+      };
+      for (const [how, open] of Object.entries(openers)) {
+        fs.mkdirSync(repo, { recursive: true });
+        execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+        await ui.command('RepoDock: Refresh');
+        await ui.eventually(async () => assert.deepEqual(await ui.labels(), [name]));
+        fs.rmSync(repo, { recursive: true });
+        await open();
+        // every notification that carries the name, the editor's own included
+        const message = ui.page
+          .locator('.notification-list-item-message')
+          .filter({ hasText: 'Click me' });
+        await message.first().waitFor({ state: 'visible' });
+        await sleep(1000);
+        assert.equal(await message.locator('a').count(), 0, `the name is a link after ${how}`);
+        await ui.shot(`link-in-name-${how}`, { full: true });
+        await ui.command('Notifications: Clear All Notifications');
+      }
+    },
+  },
+  {
+    id: 'address-in-name',
+    kind: 'edge',
+    title: 'A repo or branch named like a web or email address shows as text in the tooltip',
+    settings: { 'repodock.directories': ['~/addresses'] },
+    async run(ui, assert) {
+      const root = ui.fixture('addresses');
+      const branches = { 'www.example.com': 'me@example.com', 'http:__x.example': 'www.x.example' };
+      fs.rmSync(root, { recursive: true, force: true });
+      try {
+        for (const [name, branch] of Object.entries(branches)) {
+          execFileSync('git', ['init', '-q', '-b', branch, path.join(root, name)]);
+        }
+        await ui.command('RepoDock: Refresh');
+        for (const [name, branch] of Object.entries(branches)) {
+          await ui.eventually(async () => {
+            const { text, html } = await ui.tooltip(name);
+            assert.ok(text.includes(`~/addresses/${name}`), text);
+            assert.ok(text.includes(`Branch: ${branch}`), text);
+            assert.doesNotMatch(html, /<a\b/);
+          });
+        }
+        await ui.shot('address-in-name');
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  },
+  {
+    id: 'broken-git-dir',
+    kind: 'edge',
+    title: 'A folder with an empty .git reports no status, not that of the repo around it',
+    settings: { 'repodock.directories': ['~/broken'] },
+    async run(ui, assert) {
+      const root = ui.fixture('broken');
+      fs.rmSync(root, { recursive: true, force: true });
+      try {
+        execFileSync('git', ['init', '-q', '-b', 'main', path.join(root, 'outer')]);
+        fs.mkdirSync(path.join(root, 'outer/inner/.git'), { recursive: true });
+        await ui.command('RepoDock: Refresh');
+        await ui.eventually(async () => assert.deepEqual(await ui.labels(), ['outer']));
+        await ui.eventually(async () => assert.match(await tooltipOf(ui, 'outer'), /Branch: main/));
+        await ui.toggle('outer');
+        await ui.eventually(async () => assert.deepEqual(await ui.labels(), ['outer', 'inner']));
+        assert.doesNotMatch(await tooltipOf(ui, 'inner'), /Branch/);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  },
+  {
+    id: 'copy-path',
+    kind: 'normal',
+    title: 'Copy Path puts the absolute path on the clipboard',
+    async run(ui, assert) {
+      await ui.eventually(async () => assert.ok(await find(ui, 'dev-setup')));
+      await ui.openContextMenu('dev-setup');
+      await ui.chooseMenuItem('Copy Path');
+      // read back by pasting into the Command Palette, the way a user would see it
+      const input = ui.page.locator('.quick-input-widget input.input');
+      await ui.eventually(async () => {
+        // a key pressed while the context menu is still closing goes to the menu
+        await ui.page.keyboard.press('F1');
+        await input.waitFor({ state: 'visible', timeout: 2_000 });
+      });
+      await input.fill('');
+      await ui.page.keyboard.press('Control+V');
+      await ui.eventually(async () =>
+        assert.equal(await input.inputValue(), ui.fixture('projects/dev-setup')),
+      );
+      await ui.dismiss();
+    },
+  },
+  {
+    id: 'open-terminal',
+    kind: 'normal',
+    title: 'Open in Integrated Terminal starts a terminal in the repo, named after it',
+    async run(ui, assert) {
+      const marker = ui.fixture('projects/dev-setup/terminal-was-here');
+      await ui.eventually(async () => assert.ok(await find(ui, 'dev-setup')));
+      await ui.openContextMenu('dev-setup');
+      await ui.chooseMenuItem('Open in Integrated Terminal');
+      try {
+        await ui.page.locator('.terminal.xterm').first().waitFor({ state: 'visible' });
+        await sleep(1500);
+        await ui.page.keyboard.type('touch terminal-was-here');
+        await ui.page.keyboard.press('Enter');
+        await ui.eventually(async () => assert.ok(fs.existsSync(marker)));
+        await ui.shot('open-terminal', { full: true });
+      } finally {
+        fs.rmSync(marker, { force: true });
+        await ui.command('Terminal: Kill All Terminals');
       }
     },
   },
@@ -1065,6 +1229,69 @@ export const scenarios = [
         // the window it came from was opened moments earlier, so it is next
         assert.equal(second?.label, 'storefront');
       }, 30_000);
+    },
+  },
+  {
+    id: 'open-in-current-window',
+    kind: 'edge',
+    title: 'Open in Current Window stays in this window when the editor prefers new ones',
+    settings: { 'window.openFoldersInNewWindow': 'on' },
+    async run(ui, assert, P) {
+      const windows = () => ui.page.context().pages().length;
+      const before = windows();
+      await ui.eventually(async () => assert.ok(await find(ui, 'infrastructure', P.pinned)));
+      await ui.openContextMenu('infrastructure', P.pinned);
+      await ui.chooseMenuItem('Open in Current Window');
+      await ui.eventually(async () => {
+        assert.match(await ui.page.title(), /infrastructure/);
+      }, 60_000);
+      assert.equal(windows(), before);
+      await ui.command('RepoDock: Focus on Repositories View');
+    },
+  },
+  {
+    id: 'pin-in-another-window',
+    kind: 'edge',
+    title: 'A pin removed in a second window is gone from this one when the user returns to it',
+    async run(ui, assert, P) {
+      await ui.eventually(async () => {
+        assert.deepEqual(await ui.labels(P.pinned), PINNED);
+      }, 30_000);
+      // The scenario before this one reloaded the window. Its first scan ends with a redraw
+      // that shows the repo as just opened, and a click during that redraw can be lost.
+      await ui.eventually(async () => {
+        assert.match(await tooltipOf(ui, 'infrastructure', P.pinned), /Last opened: just now/);
+      }, 30_000);
+      const [other] = await Promise.all([
+        ui.page.context().waitForEvent('page', { timeout: 60_000 }),
+        ui.clickRowButton('payments-api', 'Open in New Window', P.pinned),
+      ]);
+      try {
+        await other.waitForSelector('.monaco-workbench', { timeout: 60_000 });
+        await sleep(3000);
+        await other.keyboard.press('F1');
+        const input = other.locator('.quick-input-widget input.input');
+        await input.waitFor({ state: 'visible' });
+        await input.fill('>RepoDock: Focus on Repositories View');
+        await sleep(600);
+        await other.keyboard.press('Enter');
+        const row = other
+          .locator('.part.sidebar .pane-body .monaco-list-row')
+          .filter({ hasText: 'payments-api' });
+        await row.first().hover({ timeout: 30_000 });
+        await row.first().locator('a.action-label[aria-label="Unpin Repository"]').click();
+        await sleep(1000);
+      } finally {
+        await other.close();
+      }
+      // leaving the view and coming back stands in for a focus change, which a virtual
+      // display without a window manager does not deliver
+      await ui.command('View: Show Explorer');
+      await ui.command('RepoDock: Focus on Repositories View');
+      await ui.eventually(async () => {
+        assert.deepEqual(await ui.labels(P.pinned), ['infrastructure']);
+        assert.ok(await find(ui, 'payments-api', P.rest));
+      });
     },
   },
 ];

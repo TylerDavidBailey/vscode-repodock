@@ -15,16 +15,47 @@ export function canonicalPathKey(p: string): string {
   return process.platform === 'linux' ? p : p.toLowerCase();
 }
 
+/** Long for a local disk, and short enough that a command run on a row still feels answered. */
+const STAT_TIMEOUT_MS = 2_000;
+
+/**
+ * The checks still waiting for an answer, by path. Each one holds one of Node's few file
+ * system threads, for good on a dead network mount, so asking again must not start another.
+ */
+const pendingChecks = new Map<string, Promise<boolean>>();
+
+function checkMissing(p: string): Promise<boolean> {
+  const pending = pendingChecks.get(p);
+  if (pending) return pending;
+  const check = fs
+    .stat(p)
+    .then(
+      (stats) => !stats.isDirectory(),
+      (error: unknown) => {
+        const { code } = error as NodeJS.ErrnoException;
+        return code === 'ENOENT' || code === 'ENOTDIR';
+      },
+    )
+    .finally(() => pendingChecks.delete(p));
+  pendingChecks.set(p, check);
+  return check;
+}
+
 /**
  * Whether `p` is known to no longer be a directory: nothing is there, or a file took its
- * place. Any other failure (permissions, a stale network handle) answers false, because
- * "could not check" is not "gone".
+ * place. Any other outcome (permissions, a stale network handle, a dead network mount that
+ * never answers) is false, because "could not check" is not "gone".
  */
 export async function isMissingDirectory(p: string): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => {
+      resolve(false);
+    }, STAT_TIMEOUT_MS);
+  });
   try {
-    return !(await fs.stat(p)).isDirectory();
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === 'ENOENT' || code === 'ENOTDIR';
+    return await Promise.race([checkMissing(p), timeout]);
+  } finally {
+    clearTimeout(timer);
   }
 }

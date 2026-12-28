@@ -41,7 +41,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - run: npm run lint
       - run: npm run typecheck
@@ -51,7 +53,9 @@ jobs:
     name: Coverage thresholds
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup
       # one platform is enough: the thresholds are platform-independent, and v8
       # instrumentation on all three would buy nothing
@@ -65,12 +69,14 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup
       # The VS Code build is ~150 MB per platform per run. Cache only the versioned
       # download directory: .vscode-test also holds user-data, and caching that would
       # freeze whatever global settings a killed run left behind.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .vscode-test/vscode-*
           key: vscode-test-${{ runner.os }}-${{ hashFiles('.vscode-test.mjs') }}
@@ -86,10 +92,12 @@ jobs:
     # a VSIX must never be built off a red integration suite
     needs: [checks, coverage, integration]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - run: npm run package
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: repodock-vsix
           path: '*.vsix'

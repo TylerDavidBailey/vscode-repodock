@@ -15,7 +15,7 @@ vi.mock('node:child_process', () => ({
     ) => {
       // the repository follows -C, after the options every call starts with
       const repoPath = args[args.indexOf('-C') + 1];
-      if (repoPath === '/slow-repo') {
+      if (repoPath?.endsWith('/slow-repo')) {
         callback(Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }), '');
       } else {
         callback(Object.assign(new Error('not a repository'), { code: 128 }), '');
@@ -38,6 +38,14 @@ describe('loadGitStates on git failures', () => {
     expect(results.get('/broken-repo')).toEqual({ state: undefined, timedOut: false });
   });
 
+  it('marks it for a path that takes the extra check, whose timeout is as transient', async () => {
+    const seen: boolean[] = [];
+    await loadGitStates([`/a${path.delimiter}b/slow-repo`], (_path, _state, timedOut) => {
+      seen.push(timedOut);
+    });
+    expect(seen).toEqual([true]);
+  });
+
   it('runs git without optional locks, so a background status never blocks the user', async () => {
     await loadGitStates(['/broken-repo'], () => {});
     const options = vi.mocked(execFile).mock.calls.at(-1)?.[2] as { env?: NodeJS.ProcessEnv };
@@ -53,17 +61,23 @@ describe('loadGitStates on git failures', () => {
     }
   });
 
-  it('puts the hardening options ahead of the subcommand on every call', async () => {
+  it('hardens every call, with the options ahead of the subcommand', async () => {
     vi.mocked(execFile).mockClear();
     await loadGitStates(['/broken-repo'], () => {});
     const calls = vi.mocked(execFile).mock.calls;
     expect(calls.length).toBeGreaterThan(0);
-    for (const [, args] of calls) {
+    for (const [, args, settings] of calls) {
       const options = (args ?? []).slice(0, (args ?? []).indexOf('-C')).join(' ');
       expect(options).toContain('--no-pager');
       expect(options).toContain('-c core.fsmonitor=');
       expect(options).toContain('-c core.hooksPath=/dev/null');
-      expect(options).toContain('-c protocol.allow=never');
+      expect(options).toContain('-c core.virtualFilesystem=');
+      expect(options).toContain('-c core.useGvfsHelper=false');
+      // the variable, not `-c protocol.allow=never`, which a repository can override
+      const { env } = settings as { env?: NodeJS.ProcessEnv };
+      expect(env?.COMMAND_HOOK_LOCK).toBe('true');
+      // random, because a repository can name any transport it can guess
+      expect(env?.GIT_ALLOW_PROTOCOL).toMatch(/^none-[0-9a-f-]{36}$/);
     }
   });
 

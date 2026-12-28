@@ -21,8 +21,8 @@ user-facing docs. This file covers what those docs leave out.
 
 - `src/core/` must never import `vscode`: scanning (`scanner.ts`), `git status` parsing
   (`git.ts`), labels, pinned and recency ordering, dedupe, and hidden-filtering
-  (`sorting.ts`), the folder hierarchy (`tree.ts`), path keys (`paths.ts`), shared types
-  (`types.ts`), and a concurrency limiter (`limit.ts`). Put new logic here whenever possible
+  (`sorting.ts`), the folder hierarchy (`tree.ts`), path keys (`paths.ts`), notification
+  text (`messages.ts`), shared types (`types.ts`), and a concurrency limiter (`limit.ts`). Put new logic here whenever possible
   so it stays unit-testable.
 - `src/ext/` wires core into the VS Code API: activation (`extension.ts`), the scanned
   repos and their git state (`repoModel.ts`), the tree that renders them
@@ -121,6 +121,8 @@ Follows the TSDoc spec and the Microsoft TypeScript and VS Code coding guideline
   ssh command of a lazy fetch). Never add a git call that bypasses `runGit`, never start
   git by bare name, and add a case to `test/unit/git-hardening.test.ts` for any new
   subcommand.
+- VS Code renders `[text](command:...)` in a notification as a link that runs the command. A
+  message that holds a repository name or path goes through `withoutLinks` first.
 - Updating the extension in place and choosing Restart Extensions loads the new code and
   menus but keeps the old version's settings schema until the window reloads, so writing a
   setting the old version did not declare fails with "is not a registered configuration".

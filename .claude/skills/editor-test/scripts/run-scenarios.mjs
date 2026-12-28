@@ -269,11 +269,18 @@ function createUi(page, editorId, profile) {
 
     /** Runs a command by its Command Palette title, the way a user would. */
     async command(title) {
-      await page.keyboard.press('F1');
       const input = page.locator('.quick-input-widget input.input');
-      await input.waitFor({ state: 'visible' });
-      await input.fill(`>${title}`);
-      await sleep(400);
+      // Enter runs whatever is selected, which is another command until the list is filtered
+      const entry = page
+        .locator('.quick-input-list .monaco-list-row.focused .label-name')
+        .getByText(title, { exact: true });
+      // a context menu that is still closing takes the focus back, which shuts the palette
+      await ui.eventually(async () => {
+        await page.keyboard.press('F1');
+        await input.waitFor({ state: 'visible', timeout: 2_000 });
+        await input.fill(`>${title}`, { timeout: 2_000 });
+        await entry.waitFor({ state: 'visible', timeout: 4_000 });
+      }, 30_000);
       await page.keyboard.press('Enter');
       await sleep(400);
     },
@@ -302,11 +309,18 @@ function createUi(page, editorId, profile) {
 
     /** Right-clicks a row and returns the labels of its context menu, top to bottom. */
     async openContextMenu(label, part) {
-      // an open menu covers the tree with a click shield, so a second right-click never lands
-      if (await page.locator('.context-view .monaco-menu').isVisible()) await ui.dismiss();
-      await (await ui.row(label, part)).click({ button: 'right' });
-      const items = page.locator('.context-view .monaco-menu .action-item:not(.disabled)');
-      await items.first().waitFor({ state: 'visible' });
+      const menu = page.locator('.context-view .monaco-menu');
+      const items = menu.locator('.action-item:not(.disabled)');
+      // A redraw closes an open menu, and a settings change is still redrawing the tree
+      // when a scenario starts. So a menu counts as open only once it has stayed open.
+      await ui.eventually(async () => {
+        // an open menu covers the tree with a click shield, so a second right-click never lands
+        if (await menu.isVisible()) await ui.dismiss();
+        await (await ui.row(label, part)).click({ button: 'right' });
+        await items.first().waitFor({ state: 'visible', timeout: 2_000 });
+        await sleep(500);
+        assert.ok(await menu.isVisible(), 'the context menu closed by itself');
+      });
       return (await items.locator('.action-label').allInnerTexts()).filter(Boolean);
     },
 

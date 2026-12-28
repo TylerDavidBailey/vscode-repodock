@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createLimiter } from './limit';
@@ -19,14 +20,18 @@ const gitLimit = createLimiter(MAX_CONCURRENT_GIT);
  *
  * - `core.fsmonitor` names a program git runs to ask which files changed. Empty turns it
  *   off, and stops `core.fsmonitor=true` from leaving a daemon running per repository.
- * - `core.hooksPath` is pointed at nothing, so no hook can run.
- * - `protocol.allow=never` refuses every transport. A repository can declare itself a
- *   partial clone, and git then fetches a missing object on demand, through
- *   `core.sshCommand` or `remote.<name>.uploadpack`, both of which are shell commands.
+ * - `core.hooksPath` is pointed at nothing, so no hook script can run. Git 2.54 added hooks
+ *   defined in config (`hook.<name>.command`), which this does not cover. The only one
+ *   `git status` can reach fires on an index write, which `gitEnvironment` turns off.
+ * - Two settings only Microsoft's fork of git knows. `core.virtualFilesystem` names a program
+ *   to ask which files are present, and is off when empty. `core.useGvfsHelper` fetches
+ *   missing objects in a way that skips every guard in `gitEnvironment`, and runs the
+ *   repository's `credential.helper` when the server asks for a login.
  * - `--no-pager` keeps `core.pager` out of it.
  *
- * Filter drivers are the remaining route and need the repository's config to be read
- * first: see `untrustedFilterOverrides`.
+ * `gitEnvironment` closes the fetch route, which config alone cannot. Filter drivers are
+ * the remaining route and need the repository's config to be read first: see
+ * `untrustedFilterOverrides`.
  */
 const HARDENING_ARGS: readonly string[] = [
   '--no-pager',
@@ -35,21 +40,88 @@ const HARDENING_ARGS: readonly string[] = [
   '-c',
   'core.hooksPath=/dev/null',
   '-c',
-  'protocol.allow=never',
+  'core.virtualFilesystem=',
+  '-c',
+  'core.useGvfsHelper=false',
 ];
 
+/**
+ * The variables that tie git to one repository, as `git rev-parse --local-env-vars` lists
+ * them. An editor started by git (`core.editor = code --wait`, a hook) inherits the ones
+ * for the repository it was started from, and `GIT_DIR` or `GIT_INDEX_FILE` would then
+ * answer for that repository in every other one. The two that carry `-c` settings are left
+ * out, as git itself leaves them when it moves on to a submodule: they are the user's own.
+ */
+const REPOSITORY_VARIABLES: ReadonlySet<string> = new Set([
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_CONFIG',
+  'GIT_DIR',
+  'GIT_GRAFT_FILE',
+  'GIT_IMPLICIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_NO_REPLACE_OBJECTS',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_PREFIX',
+  'GIT_REPLACE_REF_BASE',
+  'GIT_SHALLOW_FILE',
+  'GIT_WORK_TREE',
+]);
+
+/**
+ * A transport name no repository can have. Whatever `GIT_ALLOW_PROTOCOL` holds is allowed,
+ * and a repository's config can name any transport, the empty one included
+ * (`remote.<name>.vcs`), for git to run as `git-remote-<name>`. So the only value that
+ * allows nothing is one the repository's author could not have guessed.
+ */
+const NO_PROTOCOL = `none-${randomUUID()}`;
+
+/**
+ * The directory git must not look above when it searches for the repository. Git resolves
+ * symlinks in it before following the `..`, so for a scan root that is itself a symlink this
+ * is the parent of the folder it points to, which is what git compares. Windows follows the
+ * `..` first, so such a link to a folder with a broken `.git` can still show the repository
+ * around it there. Resolving the path here instead would have no time limit, and a dead
+ * network drive would block it for good.
+ */
+const ceilingDirectory = (repoPath: string): string => `${repoPath}${path.sep}..`;
+
 /** The environment every git call runs in: the editor's own, plus what keeps git passive. */
-function gitEnvironment(): NodeJS.ProcessEnv {
+function gitEnvironment(repoPath: string): NodeJS.ProcessEnv {
+  const inherited = Object.entries(process.env)
+    .filter(([name]) => !REPOSITORY_VARIABLES.has(name))
+    .map(([name, value = '']): [string, string] => [
+      name,
+      // Windows spells it `Path`. Git runs in the repository, so a relative entry would
+      // have it find its helpers, and the user's own filters, among the repository's files.
+      name.toUpperCase() === 'PATH'
+        ? absoluteEntries(value, process.platform).join(path.delimiter)
+        : value,
+    ]);
   return {
-    ...process.env,
+    ...Object.fromEntries(inherited),
+    // Keeps git from looking above the repository. The scanner lists a folder for having a
+    // `.git` entry, and when that entry is empty or broken git would walk up and report
+    // the state of whichever repository contains the folder.
+    GIT_CEILING_DIRECTORIES: ceilingDirectory(repoPath),
+    // Refuses every transport. A repository can declare itself a partial clone, and git
+    // then fetches a missing object on demand, through `core.sshCommand`,
+    // `remote.<name>.uploadpack`, or an `ext::` URL, all of them shell commands. This is a
+    // variable because it beats every config setting: a repository that sets
+    // `protocol.<name>.allow` itself overrides `-c protocol.allow=never`.
+    GIT_ALLOW_PROTOCOL: NO_PROTOCOL,
     // `git status` refreshes the index by default, taking `.git/index.lock` while it
     // does. This runs in the background on every window focus across every repo, so
     // it would race the user's own git commands and fail them with "index.lock
     // exists". Skipping the optional refresh reads the same status without the lock
     // (the same setting VS Code's built-in git extension uses). Not writing the index
-    // also means the post-index-change hook has nothing to fire on.
+    // also means the post-index-change hook has nothing to fire on, whether it is a
+    // script or defined in the repository's config.
     GIT_OPTIONAL_LOCKS: '0',
-    // newer gits take this instead of failing a fetch on the protocol setting above
+    // Microsoft's fork of git runs a hook before and after every command, and takes this to
+    // mean one is running already. `core.hooksPath` does not cover a hook defined in config.
+    COMMAND_HOOK_LOCK: 'true',
+    // newer gits take this and do not try the fetch at all
     GIT_NO_LAZY_FETCH: '1',
     GIT_TERMINAL_PROMPT: '0',
   };
@@ -63,13 +135,29 @@ export function executableNames(name: string, platform: NodeJS.Platform): string
 }
 
 /**
+ * The entries of a `PATH` value that do not depend on the current directory. An empty entry
+ * means the current directory, and a trailing `:` is enough to have one.
+ */
+function absoluteEntries(searchPath: string, platform: NodeJS.Platform): string[] {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  return searchPath
+    .split(pathApi.delimiter)
+    .filter((entry) => pathApi.isAbsolute(unquoted(entry, platform)));
+}
+
+/** Windows allows a `PATH` entry to be wrapped in quotes. */
+function unquoted(entry: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' ? entry.replace(/^"(.*)"$/, '$1') : entry;
+}
+
+/**
  * Finds an executable on `searchPath` and returns its absolute path, or undefined.
  *
  * Git is started by this absolute path, never by the bare name `git`. Handed a bare name,
  * Windows looks in the process's current directory before `PATH`, and VS Code's current
  * directory can be a folder the user opened, so a `git.exe` dropped into a project would
- * run in place of the real one. POSIX does the same for an empty or relative `PATH` entry
- * (a trailing `:` is enough). Entries that are not absolute are skipped for that reason.
+ * run in place of the real one. POSIX does the same for an empty or relative `PATH` entry,
+ * so those are skipped.
  */
 export async function resolveExecutable(
   name: string,
@@ -77,10 +165,8 @@ export async function resolveExecutable(
   platform: NodeJS.Platform = process.platform,
 ): Promise<string | undefined> {
   const pathApi = platform === 'win32' ? path.win32 : path.posix;
-  for (const entry of (searchPath ?? '').split(pathApi.delimiter)) {
-    // Windows allows a PATH entry to be wrapped in quotes
-    const directory = platform === 'win32' ? entry.replace(/^"(.*)"$/, '$1') : entry;
-    if (!pathApi.isAbsolute(directory)) continue;
+  for (const entry of absoluteEntries(searchPath ?? '', platform)) {
+    const directory = unquoted(entry, platform);
     for (const fileName of executableNames(name, platform)) {
       const candidate = pathApi.join(directory, fileName);
       try {
@@ -159,36 +245,93 @@ interface GitRun {
 /** Runs git once in a repository with the hardening applied. Never rejects. */
 function runGit(git: string, repoPath: string, args: readonly string[]): Promise<GitRun> {
   return new Promise((resolve) => {
-    execFile(
-      git,
-      [...HARDENING_ARGS, '-C', repoPath, ...args],
-      { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, env: gitEnvironment() },
-      (error: Error | null, stdout: string) => {
-        if (!error) {
-          resolve({ stdout });
-          return;
-        }
-        const { code, killed } = error as { code?: number | string; killed?: boolean };
-        if (killed === true) {
-          resolve({ stdout, failure: { gitMissing: false, timedOut: true } });
-        } else if (typeof code === 'number') {
-          resolve({ stdout, exitCode: code });
-        } else {
-          resolve({ stdout, failure: { gitMissing: code === 'ENOENT', timedOut: false } });
-        }
-      },
-    );
+    try {
+      execFile(
+        git,
+        [...HARDENING_ARGS, '-C', repoPath, ...args],
+        { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, env: gitEnvironment(repoPath) },
+        (error: Error | null, stdout: string) => {
+          if (!error) {
+            resolve({ stdout });
+            return;
+          }
+          const { code, killed } = error as { code?: number | string; killed?: boolean };
+          if (killed === true) {
+            resolve({ stdout, failure: { gitMissing: false, timedOut: true } });
+          } else if (typeof code === 'number') {
+            resolve({ stdout, exitCode: code });
+          } else {
+            resolve({ stdout, failure: { gitMissing: code === 'ENOENT', timedOut: false } });
+          }
+        },
+      );
+    } catch {
+      // Node throws here, rather than calling back, for a command line longer than the
+      // system allows. A filter name of a few hundred kilobytes in one repository's config
+      // is enough, and must cost that repository its status, not every other one theirs.
+      resolve({ stdout: '', failure: FAILED });
+    }
   });
 }
 
-/** `git config` exits with this when no key matched, which is an answer, not a failure. */
-const EXIT_NO_MATCH = 1;
+/**
+ * The failure to report when git would answer for a repository around `repoPath`, or
+ * undefined when it answers for the one asked about. `GIT_CEILING_DIRECTORIES` sees to that
+ * on its own, except for a path holding the character that separates the entries of that
+ * list, which has no escape.
+ */
+async function outerRepositoryFailure(
+  git: string,
+  repoPath: string,
+): Promise<GitStatusResult | undefined> {
+  if (!repoPath.includes(path.delimiter)) return undefined;
+  // Fails unless this `.git` is a repository, or a file pointing to one, and git then never
+  // looks further up. Where the working tree starts says less: `core.worktree` can move it.
+  const own = path.join(repoPath, '.git');
+  const run = await runGit(git, repoPath, ['rev-parse', '--resolve-git-dir', own]);
+  if (run.failure) return run.failure;
+  return run.exitCode === undefined ? undefined : FAILED;
+}
 
 /** Git exits with this for an option it does not know, here `--show-scope` before 2.26. */
 const EXIT_USAGE = 129;
 
 /** Config scopes written by the user or the machine's administrator, not by a repository. */
 const TRUSTED_SCOPES = new Set(['system', 'global', 'command']);
+
+/**
+ * Whether `-c filter.<name>.clean=` reaches the driver of that name. When it does not, the
+ * driver stays live, so giving up on the repository is the only safe answer:
+ *
+ * - `-c key=value` splits at the first '=', so a name holding one is cut short.
+ * - A name that is not valid UTF-8 was decoded with replacement characters, and the
+ *   override would name a different driver.
+ * - An empty name is a driver git runs for a bare `filter=` attribute. Nothing legitimate
+ *   uses one, so it is refused rather than relying on every git accepting `filter..clean`.
+ */
+function isOverridableName(name: string): boolean {
+  return name !== '' && !/[=\n\uFFFD]/.test(name);
+}
+
+/**
+ * Matches a line that sets something which steers Git LFS. The user's own LFS driver stays
+ * live, and takes two dangerous settings from the repository's config:
+ * `lfs.extension.<name>.clean`, a shell command to run on each file, and `lfs.storage`, the
+ * directory to write a copy of each file to.
+ *
+ * Every line of the value is searched as well as the key: Git LFS before 3.5 or so reads the
+ * config as plain lines, so a line inside any setting's value can be a setting of its own.
+ * Git LFS before 2.4 or so lowercases keys, which turns `İ` into a plain `i`, so that
+ * spelling counts too. No other character outside ASCII becomes a letter of these names.
+ *
+ * Meant for one line at a time. With the `m` flag `^` also matches after a carriage return,
+ * and a value full of those would take quadratic time on the extension host's only thread.
+ */
+const LFS_STEERING_LINE = /^lfs\.(?:extens[i\u0130]on\.|storage(?:=|$))/i;
+
+/** Whether a `key\nvalue` config entry steers Git LFS. See `LFS_STEERING_LINE`. */
+const steersLfs = (entry: string): boolean =>
+  entry.split('\n').some((line) => LFS_STEERING_LINE.test(line));
 
 /**
  * The `-c` arguments that switch off every filter driver a repository defines for itself,
@@ -199,19 +342,20 @@ const TRUSTED_SCOPES = new Set(['system', 'global', 'command']);
  * index. Which files get which driver is set by `.gitattributes` inside the repository, so
  * a repository that defines a driver in its own config has a command run on every status.
  * There is no switch for filters as a whole: each driver has to be blanked by name, so the
- * names are read first, with `git config`, which runs nothing.
+ * config is read first, with `git config`, which runs nothing.
  *
  * Drivers from the user's own global or system config are left alone. Those are programs
  * the user installed, such as Git LFS, and blanking them would report every LFS file as
  * modified. A repository that sets LFS up in its own config (`git lfs install --local`) is
  * indistinguishable from a hostile one, so its driver is blanked and such a file can be
- * counted as changed when only its timestamp moved.
+ * counted as changed when only its timestamp moved. The same goes for every driver, the
+ * user's own included, in a repository whose config steers Git LFS.
  */
 async function untrustedFilterOverrides(
   git: string,
   repoPath: string,
 ): Promise<{ args: string[] } | { failure: GitStatusResult }> {
-  const list = ['--includes', '--name-only', '-z', '--get-regexp', '^filter\\.'];
+  const list = ['--includes', '-z', '--list'];
   let run = await runGit(git, repoPath, ['config', '--show-scope', ...list]);
   let hasScopes = true;
   if (run.exitCode === EXIT_USAGE) {
@@ -220,23 +364,41 @@ async function untrustedFilterOverrides(
     hasScopes = false;
   }
   if (run.failure) return { failure: run.failure };
-  if (run.exitCode === EXIT_NO_MATCH) return { args: [] };
   if (run.exitCode !== undefined) return { failure: FAILED };
 
   const fields = run.stdout.split('\0').filter((field) => field !== '');
-  const drivers = new Set<string>();
+  const trusted: string[] = [];
+  const untrusted: string[] = [];
   for (let index = 0; index < fields.length; index += hasScopes ? 2 : 1) {
-    const scope = hasScopes ? fields[index] : undefined;
-    const key = fields[index + (hasScopes ? 1 : 0)] ?? '';
-    if (scope !== undefined && TRUSTED_SCOPES.has(scope)) continue;
-    // filter.<name>.<variable>: the name can itself contain dots
-    const name = /^filter\.(.+)\.[^.]+$/.exec(key)?.[1];
-    if (name === undefined) continue;
-    // `-c key=value` splits at the first '=', so a name holding one cannot be overridden
-    // this way. Giving up on the repository beats running git with the driver live.
-    if (/[=\n]/.test(name)) return { failure: FAILED };
+    const isTrusted = hasScopes && TRUSTED_SCOPES.has(fields[index] ?? '');
+    (isTrusted ? trusted : untrusted).push(fields[index + (hasScopes ? 1 : 0)] ?? '');
+  }
+  if (untrusted.some(steersLfs)) untrusted.push(...trusted);
+
+  const drivers = new Set<string>();
+  for (const entry of untrusted) {
+    const [key = ''] = entry.split('\n', 1);
+    if (!key.startsWith('filter.')) continue;
+    // `filter.<name>.<variable>`, where the name can hold dots and any other character, so
+    // it is cut out by position: a pattern's `.` stops at characters such as U+2028.
+    const nameStart = 'filter.'.length;
+    const nameEnd = key.lastIndexOf('.');
+    if (nameEnd < nameStart) continue; // `filter.<variable>`, which defines no driver
+    const name = key.slice(nameStart, nameEnd);
+    if (!isOverridableName(name)) return { failure: FAILED };
     drivers.add(name);
   }
+  // Every git that reports scopes keeps the case of a name in `-c`. Some from before 2017
+  // lowercase it, and would blank `evil` while `Evil` stays live, so an old git is asked.
+  if (!hasScopes && [...drivers].some((name) => /[A-Z]/.test(name))) {
+    // random, because the repository's own config can answer for this key too
+    const answer = randomUUID();
+    const probe = ['-c', `repodock.Case.kept=${answer}`, 'config', '--get', 'repodock.Case.kept'];
+    const { stdout, failure } = await runGit(git, repoPath, probe);
+    if (failure) return { failure };
+    if (stdout.trim() !== answer) return { failure: FAILED };
+  }
+
   return {
     args: [...drivers].flatMap((name) => [
       '-c',
@@ -260,6 +422,8 @@ async function untrustedFilterOverrides(
 function runGitStatus(git: string | undefined, repoPath: string): Promise<GitStatusResult> {
   if (git === undefined) return Promise.resolve({ gitMissing: true, timedOut: false });
   return gitLimit(async () => {
+    const mismatch = await outerRepositoryFailure(git, repoPath);
+    if (mismatch) return mismatch;
     const overrides = await untrustedFilterOverrides(git, repoPath);
     if ('failure' in overrides) return overrides.failure;
     const run = await runGit(git, repoPath, [

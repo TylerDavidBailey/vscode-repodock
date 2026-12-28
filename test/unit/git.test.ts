@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadGitStates, parsePorcelainV2, readGitState } from '../../src/core/git';
 
 describe('parsePorcelainV2', () => {
@@ -187,6 +187,74 @@ describe('readGitState (real git)', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('which repository readGitState answers for', () => {
+  let dir: string;
+
+  beforeAll(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'repodock-which-'));
+  });
+
+  afterAll(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it('answers for the repository it was asked about, whatever git started the editor', async () => {
+    // `core.editor = code --wait` hands the editor variables like these for another repo
+    const asked = path.join(dir, 'asked');
+    const other = path.join(dir, 'other');
+    execFileSync('git', ['init', '-q', '-b', 'asked-branch', asked]);
+    execFileSync('git', ['init', '-q', '-b', 'other-branch', other]);
+    vi.stubEnv('GIT_DIR', path.join(other, '.git'));
+    vi.stubEnv('GIT_WORK_TREE', other);
+    vi.stubEnv('GIT_INDEX_FILE', path.join(other, '.git', 'index'));
+    try {
+      expect((await readGitState(asked))?.branch).toBe('asked-branch');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('reports nothing for a broken .git, rather than the repository around it', async () => {
+    const outer = path.join(dir, 'outer');
+    const inner = path.join(outer, 'inner');
+    execFileSync('git', ['init', '-q', '-b', 'main', outer]);
+    await fs.mkdir(path.join(inner, '.git'), { recursive: true });
+    expect((await readGitState(outer))?.branch).toBe('main');
+    expect(await readGitState(inner)).toBeUndefined();
+  });
+
+  // Windows drops the `..` of the ceiling before following the link; see ceilingDirectory
+  it.skipIf(process.platform === 'win32')(
+    'does the same when reached through a symlink',
+    async () => {
+      const outer = path.join(dir, 'linked-outer');
+      const link = path.join(dir, 'link');
+      execFileSync('git', ['init', '-q', '-b', 'main', outer]);
+      await fs.mkdir(path.join(outer, 'inner', '.git'), { recursive: true });
+      await fs.symlink(path.join(outer, 'inner'), link);
+      expect(await readGitState(link)).toBeUndefined();
+    },
+  );
+
+  it('does the same below a folder whose name holds the PATH separator', async () => {
+    const parent = path.join(dir, `a${path.delimiter}b`);
+    const outer = path.join(parent, 'outer');
+    await fs.mkdir(path.join(outer, 'inner', '.git'), { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main', outer]);
+    expect((await readGitState(outer))?.branch).toBe('main');
+    expect(await readGitState(path.join(outer, 'inner'))).toBeUndefined();
+
+    // a linked worktree, whose `.git` is a file, and a working tree that starts further up
+    const identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com'];
+    const linked = path.join(parent, 'linked');
+    execFileSync('git', ['-C', outer, ...identity, 'commit', '-q', '--allow-empty', '-m', 'init']);
+    execFileSync('git', ['-C', outer, 'worktree', 'add', '-q', '-b', 'side', linked]);
+    expect((await readGitState(linked))?.branch).toBe('side');
+    execFileSync('git', ['-C', outer, 'config', 'core.worktree', parent]);
+    expect((await readGitState(outer))?.branch).toBe('main');
   });
 });
 

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as vscode from 'vscode';
 import { canonicalPathKey } from '../core/paths';
 import { formatRelativeTime, pinnedRepos, repoLabels, sortByRecency } from '../core/sorting';
@@ -30,6 +31,8 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
   /** The rows of pinned repos, which take their own id prefix. A repo has one row only. */
   private readonly pinnedRows = new Set<RepoNode>();
   private readonly parents = new Map<TreeNode, TreeNode>();
+  /** The times the rows show, to notice an open made in another window. */
+  private renderedRecency: ReadonlyMap<string, number> = new Map();
   private readonly subscriptions: vscode.Disposable[];
 
   constructor(
@@ -61,6 +64,44 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
   rebuild(): void {
     this.roots = undefined;
     this.changeEmitter.fire(undefined);
+  }
+
+  /**
+   * Shows what another window changed in the stores: a pin or an open. Every window shares
+   * them, but VS Code does not announce a change, so call this when the user comes back.
+   *
+   * Everything is redrawn only when a row has to move, because that closes a context menu
+   * the user may have come back with. Otherwise the rows with a new last-opened time are
+   * refreshed on their own. What the rows show is compared, not the stores' identity: VS
+   * Code replaces all that an extension stored after any write to it, such as a fold.
+   */
+  syncWithStores(): void {
+    if (!this.roots) return;
+    const recency = this.recency.all();
+    const pins = this.pins.all();
+    const isPinChanged = [...this.repoNodes].some(
+      ([key, node]) => pins.has(key) !== this.pinnedRows.has(node),
+    );
+    const isReordered =
+      getConfig().layout === 'recent' &&
+      !isDeepStrictEqual(this.openedOrder(this.renderedRecency), this.openedOrder(recency));
+    if (isPinChanged || isReordered) {
+      this.rebuild();
+      return;
+    }
+    for (const [key, node] of this.repoNodes) {
+      if (this.renderedRecency.get(key) !== recency.get(key)) this.changeEmitter.fire(node);
+    }
+    this.renderedRecency = recency;
+  }
+
+  /** The keys of the repos the recent layout sorts by time, most recent first. */
+  private openedOrder(recency: ReadonlyMap<string, number>): string[] {
+    const isSorted = (node?: RepoNode) => node !== undefined && !this.pinnedRows.has(node);
+    return [...recency]
+      .filter(([key]) => isSorted(this.repoNodes.get(key)))
+      .sort(([, a], [, b]) => b - a)
+      .map(([key]) => key);
   }
 
   getTreeItem(node: TreeNode): vscode.TreeItem {
@@ -115,12 +156,14 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
     const config = getConfig();
     const repos = this.model.visibleRepos();
     const pinnedKeys = this.pins.all();
+    const recency = this.recency.all();
+    this.renderedRecency = recency;
     const pinned = flatList(pinnedRepos(repos, pinnedKeys));
     // a nested repo whose parent is pinned stays down here, placed by its folders
     const others = repos.filter((repo) => !pinnedKeys.has(canonicalPathKey(repo.path)));
     const rest =
       config.layout === 'recent'
-        ? flatList(sortByRecency(others, this.recency.all()))
+        ? flatList(sortByRecency(others, recency))
         : buildRepoTree(others, config.directories);
 
     for (const node of pinned) {
@@ -205,6 +248,18 @@ function flatList(repos: readonly RepoInfo[]): RepoNode[] {
   }));
 }
 
+/**
+ * Appends a name or path taken off the disk so that it shows exactly as it is. `appendText`
+ * escapes markdown syntax but leaves a bare `www.example.com`, `https://`, or email address
+ * for the renderer to turn into a link, which an escaped `.`, `:`, or `@` prevents.
+ */
+function appendLiteral(tooltip: vscode.MarkdownString, text: string): void {
+  for (const part of text.split(/([.:@])/)) {
+    if (/^[.:@]$/.test(part)) tooltip.appendMarkdown(`\\${part}`);
+    else tooltip.appendText(part);
+  }
+}
+
 function repoTooltip(
   repo: RepoInfo,
   state: GitState | undefined,
@@ -213,18 +268,18 @@ function repoTooltip(
   isPinned: boolean,
 ): vscode.MarkdownString {
   // repo names, paths, and branch names come from the filesystem; append them as
-  // text so markdown in them can't inject formatting or links into the tooltip
+  // literal text so markdown in them can't inject formatting or links into the tooltip
   const tooltip = new vscode.MarkdownString();
   tooltip.appendMarkdown('**');
-  tooltip.appendText(repo.name);
+  appendLiteral(tooltip, repo.name);
   const flags = [isCurrent ? 'open in this window' : '', isPinned ? 'pinned' : '']
     .filter(Boolean)
     .join(', ');
   tooltip.appendMarkdown(`**${flags ? ` — ${flags}` : ''}\n\n`);
-  tooltip.appendText(tildify(repo.path));
+  appendLiteral(tooltip, tildify(repo.path));
   if (state) {
     tooltip.appendMarkdown('\n\nBranch: ');
-    tooltip.appendText(state.branch);
+    appendLiteral(tooltip, state.branch);
     tooltip.appendMarkdown(`${state.detached ? ' (detached)' : ''}  \n`);
     const dirty = state.changes + state.untracked;
     tooltip.appendMarkdown(

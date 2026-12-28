@@ -110,7 +110,8 @@ describe('opening a repository', () => {
   it('overrides that setting for the explicit open commands', async () => {
     state.config.set('openInNewWindow', true);
     await run('repodock.openInCurrentWindow', element);
-    expect(lastExecute('vscode.openFolder')?.[1]).toEqual({ forceNewWindow: false });
+    // not `forceNewWindow: false`, which `window.openFoldersInNewWindow: on` overrides
+    expect(lastExecute('vscode.openFolder')?.[1]).toEqual({ forceReuseWindow: true });
 
     state.config.set('openInNewWindow', false);
     await run('repodock.openInNewWindow', element);
@@ -134,6 +135,33 @@ describe('opening a repository that is no longer on disk', () => {
       );
     },
   );
+
+  it.each([
+    'repodock.openInTerminal',
+    'repodock.addToWorkspace',
+    'repodock.revealInFinder',
+    'repodock.revealInFileExplorer',
+  ])('%s says so too, before VS Code can put the raw path in a message', async (command) => {
+    await run(command, element);
+
+    expect(state.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('could not open alpha'),
+    );
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(state.terminals).toHaveLength(0);
+    expect(state.updateWorkspaceFolders).not.toHaveBeenCalled();
+    expect(lastExecute('revealFileInOS')).toBeUndefined();
+  });
+
+  it('shows a name that is written as a command link as text, never as a link', async () => {
+    const name = '[Click me](command:workbench.action.closeWindow)';
+    const hostile = makeRepo({ path: `/srv/repos/${name}` });
+    await run('repodock.open', { kind: 'repo', repo: hostile, label: name, children: [] });
+
+    const [message] = state.showWarningMessage.mock.calls.at(-1) ?? [];
+    expect(message).toContain('Click me');
+    expect(message).not.toContain('](');
+  });
 
   it('does not record the repo as opened, which would sort it to the top', async () => {
     await run('repodock.open', element);

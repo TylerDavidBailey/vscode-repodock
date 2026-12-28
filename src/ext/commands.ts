@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { withoutLinks } from '../core/messages';
 import { canonicalPathKey, isMissingDirectory } from '../core/paths';
 import type { RepoInfo } from '../core/types';
 import { promptAddFolders, showFolderManager } from './folderPicker';
@@ -31,6 +32,9 @@ function repoOf(element: TreeNode | undefined): RepoInfo | undefined {
   return element?.kind === 'repo' ? element.repo : undefined;
 }
 
+/** Where to open a repo. `configured` is a plain click, which follows the settings. */
+type OpenTarget = 'configured' | 'current' | 'new';
+
 const RELOAD_WINDOW = 'Reload Window';
 
 /**
@@ -57,23 +61,40 @@ async function switchLayout(layout: Layout): Promise<void> {
 export function registerCommands(context: vscode.ExtensionContext, deps: CommandDeps): void {
   const { model, recency, pins, refresh, rebuildViews } = deps;
 
-  const open = async (repo: RepoInfo, forceNewWindow?: boolean): Promise<void> => {
-    // A repo deleted or moved since the last scan stays listed until the next one. VS Code
-    // answers an open of a missing folder with a "Path does not exist" dialog and nothing
-    // else, so the row would stay, stamped as the most recently opened repo.
-    if (await isMissingDirectory(repo.path)) {
-      void vscode.window.showWarningMessage(
-        `RepoDock could not open ${repo.name}: ${tildify(repo.path)} no longer exists.`,
-      );
-      await refresh();
-      return;
-    }
+  /**
+   * Says so and rescans when a repo was deleted or moved since the last scan, which leaves
+   * it listed until the next one. Check before handing VS Code the path. Its own answers
+   * to a missing folder leave the row in place, and put the raw path in a notification,
+   * where a name written as a command link becomes one.
+   */
+  const isGone = async (repo: RepoInfo): Promise<boolean> => {
+    if (!(await isMissingDirectory(repo.path))) return false;
+    void vscode.window.showWarningMessage(
+      withoutLinks(`RepoDock could not open ${repo.name}: ${tildify(repo.path)} no longer exists.`),
+    );
+    await refresh();
+    return true;
+  };
+
+  const open = async (repo: RepoInfo, target: OpenTarget): Promise<void> => {
+    if (await isGone(repo)) return;
     await recency.touch(repo.path);
     // an open in a new window leaves this one showing, so its recent order has to move
     rebuildViews();
-    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(repo.path), {
-      forceNewWindow: forceNewWindow ?? getConfig().openInNewWindow,
-    });
+    await vscode.commands.executeCommand(
+      'vscode.openFolder',
+      vscode.Uri.file(repo.path),
+      // `forceNewWindow: false` is not "this window": it leaves the choice to the editor's
+      // `window.openFoldersInNewWindow` setting, which is right for a plain click only
+      target === 'current'
+        ? { forceReuseWindow: true }
+        : { forceNewWindow: target === 'new' || getConfig().openInNewWindow },
+    );
+  };
+
+  const reveal = async (repo: RepoInfo): Promise<void> => {
+    if (await isGone(repo)) return;
+    await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(repo.path));
   };
 
   const withRepo = (fn: (repo: RepoInfo) => unknown) => (element?: TreeNode) => {
@@ -84,15 +105,15 @@ export function registerCommands(context: vscode.ExtensionContext, deps: Command
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'repodock.open',
-      withRepo((repo) => open(repo)),
+      withRepo((repo) => open(repo, 'configured')),
     ),
     vscode.commands.registerCommand(
       'repodock.openInCurrentWindow',
-      withRepo((repo) => open(repo, false)),
+      withRepo((repo) => open(repo, 'current')),
     ),
     vscode.commands.registerCommand(
       'repodock.openInNewWindow',
-      withRepo((repo) => open(repo, true)),
+      withRepo((repo) => open(repo, 'new')),
     ),
     vscode.commands.registerCommand(
       'repodock.pinRepo',
@@ -127,18 +148,20 @@ export function registerCommands(context: vscode.ExtensionContext, deps: Command
     vscode.commands.registerCommand('repodock.showRecent', () => switchLayout('recent')),
     vscode.commands.registerCommand(
       'repodock.openInTerminal',
-      withRepo((repo) => {
+      withRepo(async (repo) => {
+        if (await isGone(repo)) return;
         vscode.window.createTerminal({ name: repo.name, cwd: repo.path }).show();
       }),
     ),
     vscode.commands.registerCommand(
       'repodock.addToWorkspace',
-      withRepo((repo) => {
+      withRepo(async (repo) => {
+        if (await isGone(repo)) return;
         const folders = vscode.workspace.workspaceFolders ?? [];
         const key = canonicalPathKey(repo.path);
         if (folders.some((folder) => canonicalPathKey(folder.uri.fsPath) === key)) {
           void vscode.window.showInformationMessage(
-            `${repo.name} is already a folder in this workspace.`,
+            withoutLinks(`${repo.name} is already a folder in this workspace.`),
           );
           return;
         }
@@ -149,7 +172,7 @@ export function registerCommands(context: vscode.ExtensionContext, deps: Command
         });
         if (!added) {
           void vscode.window.showWarningMessage(
-            `RepoDock could not add ${repo.name} to the workspace.`,
+            withoutLinks(`RepoDock could not add ${repo.name} to the workspace.`),
           );
         }
       }),
@@ -158,18 +181,8 @@ export function registerCommands(context: vscode.ExtensionContext, deps: Command
       'repodock.copyPath',
       withRepo((repo) => vscode.env.clipboard.writeText(repo.path)),
     ),
-    vscode.commands.registerCommand(
-      'repodock.revealInFinder',
-      withRepo((repo) =>
-        vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(repo.path)),
-      ),
-    ),
-    vscode.commands.registerCommand(
-      'repodock.revealInFileExplorer',
-      withRepo((repo) =>
-        vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(repo.path)),
-      ),
-    ),
+    vscode.commands.registerCommand('repodock.revealInFinder', withRepo(reveal)),
+    vscode.commands.registerCommand('repodock.revealInFileExplorer', withRepo(reveal)),
     vscode.commands.registerCommand(
       'repodock.hideRepo',
       // no explicit refresh: the settings write triggers the configuration listener, which rescans

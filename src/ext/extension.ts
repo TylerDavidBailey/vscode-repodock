@@ -33,6 +33,13 @@ const REBUILD_SETTINGS = ['repodock.showNestedRepos', 'repodock.layout'];
 // change to it needs no reaction here.
 
 /**
+ * How long to leave the rows in place after the window gets the focus. A click on a row can
+ * be what brought it, and a redraw before the button is released can move another repo under
+ * the pointer, which is then the one that opens.
+ */
+const FOCUS_CLICK_MS = 500;
+
+/**
  * Builds the view and its stores, registers commands and listeners, then kicks off the
  * first scan without awaiting it so activation stays fast. The returned API is for tests;
  * its `refresh` chains off that first scan so a test never races it.
@@ -97,13 +104,26 @@ export function activate(context: vscode.ExtensionContext): RepoDockApi {
   // git state and the repo list go stale while the window is unfocused (commits or fresh
   // clones from a terminal), so refresh whenever the user comes back — deliberately not
   // via refreshWithProgress, since the user didn't ask for these
+  let pendingSync: NodeJS.Timeout | undefined;
   context.subscriptions.push(
     vscode.window.onDidChangeWindowState((event) => {
-      if (event.focused) void model.refreshIfStale();
+      if (!event.focused) return;
+      clearTimeout(pendingSync);
+      pendingSync = setTimeout(() => {
+        provider.syncWithStores();
+      }, FOCUS_CLICK_MS);
+      void model.refreshIfStale();
     }),
     view.onDidChangeVisibility((event) => {
-      if (event.visible) void model.refreshIfStale();
+      if (!event.visible) return;
+      provider.syncWithStores();
+      void model.refreshIfStale();
     }),
+    {
+      dispose: () => {
+        clearTimeout(pendingSync);
+      },
+    },
   );
 
   const workspacePaths = () =>

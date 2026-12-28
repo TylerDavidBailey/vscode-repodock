@@ -319,6 +319,92 @@ describe('re-rendering', () => {
     expect(events.sort()).toEqual([`pinned:${web.path}`, `repo:${api.path}`].sort());
   });
 
+  it('redraws after another window changed a pin, and only then', async () => {
+    const { provider, pins } = await render();
+    const redraws = vi.fn();
+    provider.onDidChangeTreeData(redraws);
+
+    // nothing has been drawn yet, so there is nothing to bring up to date
+    provider.syncWithStores();
+    provider.getChildren();
+    provider.syncWithStores();
+    expect(redraws).not.toHaveBeenCalled();
+
+    // the store changes without this window's commands being involved
+    await pins.pin(web.path);
+    provider.syncWithStores();
+    expect(redraws).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  it('ignores a pin another window gave to a repo that this one does not list', async () => {
+    const { provider, pins } = await render([api]);
+    provider.getChildren();
+    const redraws = vi.fn();
+    provider.onDidChangeTreeData(redraws);
+    await pins.pin(web.path);
+    provider.syncWithStores();
+    expect(redraws).not.toHaveBeenCalled();
+  });
+
+  it('refreshes one row, not the tree, after an open elsewhere that moves no row', async () => {
+    const { provider, recency } = await render();
+    provider.getChildren();
+    const redraws = vi.fn();
+    provider.onDidChangeTreeData(redraws);
+
+    await recency.touch(web.path);
+    provider.syncWithStores();
+    expect(redraws).toHaveBeenCalledExactlyOnceWith(provider.findRepoElement(web.path));
+
+    // shown now, so coming back again changes nothing
+    provider.syncWithStores();
+    expect(redraws).toHaveBeenCalledTimes(1);
+  });
+
+  it('redraws the recent layout only when an open elsewhere changes the order', async () => {
+    state.config.set('layout', 'recent');
+    const { provider, recency } = await render([api, web]);
+    await openInOrder(recency, [api, web]);
+    provider.getChildren();
+    const redraws = vi.fn();
+    provider.onDidChangeTreeData(redraws);
+
+    await openInOrder(recency, [web]); // on top already
+    provider.syncWithStores();
+    expect(redraws).toHaveBeenCalledExactlyOnceWith(provider.findRepoElement(web.path));
+
+    await openInOrder(recency, [web, api]);
+    provider.syncWithStores();
+    expect(redraws).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('does not redraw the recent layout after an open of a pinned repo, sorted by name', async () => {
+    state.config.set('layout', 'recent');
+    const { provider, pins, recency } = await render([api, web]);
+    await pins.pin(api.path);
+    await openInOrder(recency, [api, web]);
+    provider.getChildren();
+    const redraws = vi.fn();
+    provider.onDidChangeTreeData(redraws);
+
+    await recency.touch(api.path);
+    provider.syncWithStores();
+    expect(redraws).toHaveBeenCalledExactlyOnceWith(provider.findRepoElement(api.path));
+  });
+
+  it('does not redraw on return after a fold, which touches the same storage', async () => {
+    const { provider, pins, recency, expansion } = await render();
+    await pins.pin(web.path);
+    await recency.touch(web.path);
+    provider.getChildren();
+    const redraws = vi.fn();
+    provider.onDidChangeTreeData(redraws);
+
+    await expansion.set('folder:anything', false);
+    provider.syncWithStores();
+    expect(redraws).not.toHaveBeenCalled();
+  });
+
   it('stops listening to the model once disposed', async () => {
     const { provider, model } = await render([web]);
     const events = watch(provider);

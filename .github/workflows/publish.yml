@@ -38,9 +38,10 @@ jobs:
     name: Verify ${{ inputs.tag }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.tag }}
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - run: npm run lint
       - run: npm run typecheck
@@ -54,9 +55,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.tag }}
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - run: npm run package
       - name: Create the GitHub release, or attach to an existing one
