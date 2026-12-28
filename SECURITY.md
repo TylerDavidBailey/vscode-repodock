@@ -27,20 +27,28 @@ reporting instead: open the repository's **Security** tab, then choose
   its author wrote, and git runs programs named there during an ordinary `git status`.
   Every git call therefore:
   - turns off `core.fsmonitor` and points `core.hooksPath` at nothing;
-  - sets `protocol.allow=never`, so a repository declared as a partial clone cannot make
-    git fetch through `core.sshCommand` or `remote.<name>.uploadpack`;
+  - sets `GIT_ALLOW_PROTOCOL` to a protocol that does not exist, so a repository declared as
+    a partial clone cannot make git fetch through `core.sshCommand`,
+    `remote.<name>.uploadpack`, or an `ext::` URL. The variable outranks every
+    `protocol.*` setting in the repository's config;
   - blanks every filter driver (`filter.<name>.clean` and `.process`) that the repository
     or its worktree config defines, leaving drivers from the user's own global and system
-    config in place. A repository whose driver cannot be blanked by name gets no status;
+    config in place. A repository whose driver cannot be blanked by name (the name is empty,
+    holds a `=`, or is not valid UTF-8) gets no status;
   - passes `--ignore-submodules=dirty`, so git does not run inside a submodule under that
     submodule's config;
-  - runs with `GIT_OPTIONAL_LOCKS=0`, so the index is never rewritten.
+  - runs with `GIT_OPTIONAL_LOCKS=0`, so the index is never rewritten. That is also what
+    keeps a hook defined in config (git 2.54 and newer) from firing;
+  - drops inherited variables such as `GIT_DIR` that point git at another repository, and
+    sets `GIT_CEILING_DIRECTORIES`, so a folder with a broken `.git` is not answered for by
+    the repository around it.
 - Git is started by an absolute path found on `PATH`, never by the bare name `git`, and
   `PATH` entries that are empty or relative are skipped. A `git.exe` placed in a project
   folder therefore cannot be picked up in place of the real one.
 - Repository names, paths, and branch names are shown as plain text. In tooltips they are
   appended as text rather than markdown, and tooltips are not trusted markdown, so a
-  crafted name cannot produce a link or run a command.
+  crafted name cannot produce a link or run a command. Notifications do render links, so
+  every message that holds a name goes through `withoutLinks` (`src/core/messages.ts`).
 - In Restricted Mode, which VS Code applies to an untrusted workspace, it ignores
   `repodock.directories`, `repodock.exclude`, and `repodock.maxDepth` when those settings
   come from workspace configuration. A checked-out repository therefore cannot redirect or

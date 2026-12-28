@@ -117,8 +117,9 @@ State these as untested when a PR touches them, or test them by hand:
   and `\` separators are covered only by the unit tests.
 - Restricted Mode. The editors launch with workspace trust disabled.
 - A machine without git on its `PATH`.
-- Commands that leave the editor: the folder dialog behind Add Folder, Reveal in File
-  Explorer, Copy Path, and Open in New Window.
+- Commands that leave the editor: the folder dialog behind Add Folder and Reveal in File
+  Explorer.
+- An installed `.vsix`. The scenarios load the working tree as a development extension.
 
 ## Things that will trip you up
 
