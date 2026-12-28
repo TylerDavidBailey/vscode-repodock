@@ -414,7 +414,7 @@
     "@types/node": "^26.6.12",
     "@types/vscode": "~1.96.0",
     "@vitest/coverage-v8": "^5.1.2",
-    "@vscode/test-cli": "^0.0.16",
+    "@vscode/test-cli": "^0.0.15",
     "@vscode/test-electron": "^4.0.0",
     "@vscode/vsce": "^4.0.0",
     "esbuild": "^0.28.2",
