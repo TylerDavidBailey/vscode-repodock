@@ -1070,18 +1070,30 @@ export const scenarios = [
     async run(ui, assert) {
       const name = '[Click me](command:workbench.action.closeWindow)';
       const repo = ui.fixture(`links/${name}`);
-      fs.mkdirSync(repo, { recursive: true });
-      execFileSync('git', ['init', '-q', '-b', 'main', repo]);
-      await ui.command('RepoDock: Refresh');
-      await ui.eventually(async () => assert.deepEqual(await ui.labels(), [name]));
-      fs.rmSync(repo, { recursive: true });
-      await (await ui.row(name)).click();
-      const message = ui.page
-        .locator('.notification-list-item-message')
-        .filter({ hasText: 'could not open [Click me]' });
-      await message.first().waitFor({ state: 'visible' });
-      assert.equal(await message.locator('a').count(), 0, 'the name was rendered as a link');
-      await ui.shot('link-in-name', { full: true });
+      const openers = {
+        click: async () => (await ui.row(name)).click(),
+        terminal: async () => {
+          await ui.openContextMenu(name);
+          await ui.chooseMenuItem('Open in Integrated Terminal');
+        },
+      };
+      for (const [how, open] of Object.entries(openers)) {
+        fs.mkdirSync(repo, { recursive: true });
+        execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+        await ui.command('RepoDock: Refresh');
+        await ui.eventually(async () => assert.deepEqual(await ui.labels(), [name]));
+        fs.rmSync(repo, { recursive: true });
+        await open();
+        // every notification that carries the name, the editor's own included
+        const message = ui.page
+          .locator('.notification-list-item-message')
+          .filter({ hasText: 'Click me' });
+        await message.first().waitFor({ state: 'visible' });
+        await sleep(1000);
+        assert.equal(await message.locator('a').count(), 0, `the name is a link after ${how}`);
+        await ui.shot(`link-in-name-${how}`, { full: true });
+        await ui.command('Notifications: Clear All Notifications');
+      }
     },
   },
   {
@@ -1135,7 +1147,9 @@ export const scenarios = [
     title: 'Open in Integrated Terminal starts a terminal in the repo, named after it',
     async run(ui, assert) {
       const marker = ui.fixture('projects/dev-setup/terminal-was-here');
-      await ui.eventually(async () => assert.ok(await find(ui, 'dev-setup')));
+      // a redraw closes an open menu, so let the rescan after the settings reset finish
+      await ui.eventually(async () => assert.match(await tooltipOf(ui, 'dev-setup'), /Branch/));
+      await ui.dismiss();
       await ui.openContextMenu('dev-setup');
       await ui.chooseMenuItem('Open in Integrated Terminal');
       try {
