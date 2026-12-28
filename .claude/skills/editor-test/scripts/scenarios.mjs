@@ -1257,6 +1257,11 @@ export const scenarios = [
       await ui.eventually(async () => {
         assert.deepEqual(await ui.labels(P.pinned), PINNED);
       }, 30_000);
+      // The scenario before this one reloaded the window. Its first scan ends with a redraw
+      // that shows the repo as just opened, and a click during that redraw can be lost.
+      await ui.eventually(async () => {
+        assert.match(await tooltipOf(ui, 'infrastructure', P.pinned), /Last opened: just now/);
+      }, 30_000);
       const [other] = await Promise.all([
         ui.page.context().waitForEvent('page', { timeout: 60_000 }),
         ui.clickRowButton('payments-api', 'Open in New Window', P.pinned),
