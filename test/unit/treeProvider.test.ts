@@ -319,6 +319,28 @@ describe('re-rendering', () => {
     expect(events.sort()).toEqual([`pinned:${web.path}`, `repo:${api.path}`].sort());
   });
 
+  it('redraws after another window changed a pin or opened a repo, and only then', async () => {
+    const { provider, pins, recency } = await render();
+    const redraws = vi.fn();
+    provider.onDidChangeTreeData(redraws);
+
+    // nothing has been drawn yet, so there is nothing to bring up to date
+    provider.rebuildIfStoresChanged();
+    provider.getChildren();
+    provider.rebuildIfStoresChanged();
+    expect(redraws).not.toHaveBeenCalled();
+
+    // the stores change without this window's commands being involved
+    await pins.pin(web.path);
+    provider.rebuildIfStoresChanged();
+    expect(redraws).toHaveBeenCalledTimes(1);
+
+    provider.getChildren();
+    await recency.touch(web.path);
+    provider.rebuildIfStoresChanged();
+    expect(redraws).toHaveBeenCalledTimes(2);
+  });
+
   it('stops listening to the model once disposed', async () => {
     const { provider, model } = await render([web]);
     const events = watch(provider);

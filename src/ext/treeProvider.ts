@@ -30,6 +30,9 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
   /** The rows of pinned repos, which take their own id prefix. A repo has one row only. */
   private readonly pinnedRows = new Set<RepoNode>();
   private readonly parents = new Map<TreeNode, TreeNode>();
+  /** What the stores held at the latest render, to notice a change made in another window. */
+  private renderedPins?: ReadonlySet<string>;
+  private renderedRecency?: ReadonlyMap<string, number>;
   private readonly subscriptions: vscode.Disposable[];
 
   constructor(
@@ -61,6 +64,18 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
   rebuild(): void {
     this.roots = undefined;
     this.changeEmitter.fire(undefined);
+  }
+
+  /**
+   * Re-renders only when a pin or an open in another window changed what the rows were
+   * built from. Every window shares the stores, but VS Code does not announce a change to
+   * them, so call this when the user comes back to the window.
+   */
+  rebuildIfStoresChanged(): void {
+    if (!this.roots) return;
+    if (this.renderedPins !== this.pins.all() || this.renderedRecency !== this.recency.all()) {
+      this.rebuild();
+    }
   }
 
   getTreeItem(node: TreeNode): vscode.TreeItem {
@@ -115,12 +130,15 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
     const config = getConfig();
     const repos = this.model.visibleRepos();
     const pinnedKeys = this.pins.all();
+    const recency = this.recency.all();
+    this.renderedPins = pinnedKeys;
+    this.renderedRecency = recency;
     const pinned = flatList(pinnedRepos(repos, pinnedKeys));
     // a nested repo whose parent is pinned stays down here, placed by its folders
     const others = repos.filter((repo) => !pinnedKeys.has(canonicalPathKey(repo.path)));
     const rest =
       config.layout === 'recent'
-        ? flatList(sortByRecency(others, this.recency.all()))
+        ? flatList(sortByRecency(others, recency))
         : buildRepoTree(others, config.directories);
 
     for (const node of pinned) {
