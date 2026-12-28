@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.2](https://github.com/TylerDavidBailey/vscode-repodock/compare/v1.3.1...v1.3.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* harden repository scans and fix window and pin handling ([#90](https://github.com/TylerDavidBailey/vscode-repodock/issues/90)) ([e67c4e3](https://github.com/TylerDavidBailey/vscode-repodock/commit/e67c4e3c30b6a9b5719dae8daa2c3d571d76e8bd))
+
 ## [1.3.1](https://github.com/TylerDavidBailey/vscode-repodock/compare/v1.3.0...v1.3.1) (2026-11-27)
 
 
