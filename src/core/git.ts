@@ -23,8 +23,10 @@ const gitLimit = createLimiter(MAX_CONCURRENT_GIT);
  * - `core.hooksPath` is pointed at nothing, so no hook script can run. Git 2.54 added hooks
  *   defined in config (`hook.<name>.command`), which this does not cover. The only one
  *   `git status` can reach fires on an index write, which `gitEnvironment` turns off.
- * - `core.virtualFilesystem` names a program that Microsoft's fork of git runs to ask which
- *   files are present. Stock git ignores it, and the fork takes empty as off.
+ * - Two settings only Microsoft's fork of git knows. `core.virtualFilesystem` names a program
+ *   to ask which files are present, and is off when empty. `core.useGvfsHelper` fetches
+ *   missing objects in a way that skips every guard in `gitEnvironment`, and runs the
+ *   repository's `credential.helper` when the server asks for a login.
  * - `--no-pager` keeps `core.pager` out of it.
  *
  * `gitEnvironment` closes the fetch route, which config alone cannot. Filter drivers are
@@ -39,6 +41,8 @@ const HARDENING_ARGS: readonly string[] = [
   'core.hooksPath=/dev/null',
   '-c',
   'core.virtualFilesystem=',
+  '-c',
+  'core.useGvfsHelper=false',
 ];
 
 /**
