@@ -302,11 +302,18 @@ function createUi(page, editorId, profile) {
 
     /** Right-clicks a row and returns the labels of its context menu, top to bottom. */
     async openContextMenu(label, part) {
-      // an open menu covers the tree with a click shield, so a second right-click never lands
-      if (await page.locator('.context-view .monaco-menu').isVisible()) await ui.dismiss();
-      await (await ui.row(label, part)).click({ button: 'right' });
-      const items = page.locator('.context-view .monaco-menu .action-item:not(.disabled)');
-      await items.first().waitFor({ state: 'visible' });
+      const menu = page.locator('.context-view .monaco-menu');
+      const items = menu.locator('.action-item:not(.disabled)');
+      // A redraw closes an open menu, and a settings change is still redrawing the tree
+      // when a scenario starts. So a menu counts as open only once it has stayed open.
+      await ui.eventually(async () => {
+        // an open menu covers the tree with a click shield, so a second right-click never lands
+        if (await menu.isVisible()) await ui.dismiss();
+        await (await ui.row(label, part)).click({ button: 'right' });
+        await items.first().waitFor({ state: 'visible', timeout: 2_000 });
+        await sleep(500);
+        assert.ok(await menu.isVisible(), 'the context menu closed by itself');
+      });
       return (await items.locator('.action-label').allInnerTexts()).filter(Boolean);
     },
 

@@ -1147,9 +1147,7 @@ export const scenarios = [
     title: 'Open in Integrated Terminal starts a terminal in the repo, named after it',
     async run(ui, assert) {
       const marker = ui.fixture('projects/dev-setup/terminal-was-here');
-      // a redraw closes an open menu, so let the rescan after the settings reset finish
-      await ui.eventually(async () => assert.match(await tooltipOf(ui, 'dev-setup'), /Branch/));
-      await ui.dismiss();
+      await ui.eventually(async () => assert.ok(await find(ui, 'dev-setup')));
       await ui.openContextMenu('dev-setup');
       await ui.chooseMenuItem('Open in Integrated Terminal');
       try {
