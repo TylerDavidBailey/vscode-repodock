@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as vscode from 'vscode';
 import { canonicalPathKey } from '../core/paths';
 import { formatRelativeTime, pinnedRepos, repoLabels, sortByRecency } from '../core/sorting';
@@ -70,12 +71,16 @@ export class RepoTreeProvider implements vscode.TreeDataProvider<TreeNode>, vsco
    * Re-renders only when a pin or an open in another window changed what the rows were
    * built from. Every window shares the stores, but VS Code does not announce a change to
    * them, so call this when the user comes back to the window.
+   *
+   * Contents are compared, not identity: VS Code replaces everything an extension stored
+   * after any write to it, such as a fold, and a needless redraw closes an open menu.
    */
   rebuildIfStoresChanged(): void {
     if (!this.roots) return;
-    if (this.renderedPins !== this.pins.all() || this.renderedRecency !== this.recency.all()) {
-      this.rebuild();
-    }
+    const isCurrent =
+      isDeepStrictEqual(this.renderedPins, this.pins.all()) &&
+      isDeepStrictEqual(this.renderedRecency, this.recency.all());
+    if (!isCurrent) this.rebuild();
   }
 
   getTreeItem(node: TreeNode): vscode.TreeItem {

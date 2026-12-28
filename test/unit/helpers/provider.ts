@@ -15,14 +15,15 @@ export interface Rendered {
 }
 
 /**
- * Builds the view provider over a model with fresh in-memory stores, so no test can observe
+ * Builds the view provider over a model with stores that share one fresh memento, so no test can observe
  * another's pins or recency. Nothing is scanned: seed the mocked scanner, then
  * `await model.refresh()`.
  */
 export function createProvider(model: RepoModel = new RepoModel()): Rendered {
-  const recency = new RecencyStore(fakeMemento());
-  const pins = new PinStore(fakeMemento());
-  const expansion = new ExpansionStore(fakeMemento());
+  const memento = fakeMemento();
+  const recency = new RecencyStore(memento);
+  const pins = new PinStore(memento);
+  const expansion = new ExpansionStore(memento);
   return {
     model,
     recency,

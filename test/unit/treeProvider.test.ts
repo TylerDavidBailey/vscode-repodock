@@ -341,6 +341,19 @@ describe('re-rendering', () => {
     expect(redraws).toHaveBeenCalledTimes(2);
   });
 
+  it('does not redraw on return after a fold, which touches the same storage', async () => {
+    const { provider, pins, recency, expansion } = await render();
+    await pins.pin(web.path);
+    await recency.touch(web.path);
+    provider.getChildren();
+    const redraws = vi.fn();
+    provider.onDidChangeTreeData(redraws);
+
+    await expansion.set('folder:anything', false);
+    provider.rebuildIfStoresChanged();
+    expect(redraws).not.toHaveBeenCalled();
+  });
+
   it('stops listening to the model once disposed', async () => {
     const { provider, model } = await render([web]);
     const events = watch(provider);
