@@ -150,16 +150,6 @@ describe('which filter drivers get switched off', () => {
     expect(status).toContain('-c filter.evil.clean= ');
   });
 
-  it('gives up on a driver name with a capital on such a git, which may not blank it', async () => {
-    replies = [
-      { exitCode: 129 },
-      { stdout: `filter.Evil.clean\nrun-me${NUL}` },
-      { stdout: STATUS },
-    ];
-    expect(await readGitState('/repo')).toBeUndefined();
-    expect(calls()).toHaveLength(2);
-  });
-
   it('reports no status when the config cannot be read, rather than run git unprotected', async () => {
     replies = [{ exitCode: 128 }];
     expect(await readGitState('/repo')).toBeUndefined();

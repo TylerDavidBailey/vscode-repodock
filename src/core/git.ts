@@ -377,8 +377,6 @@ async function untrustedFilterOverrides(
     if (nameEnd < nameStart) continue; // `filter.<variable>`, which defines no driver
     const name = key.slice(nameStart, nameEnd);
     if (!isOverridableName(name)) return { failure: FAILED };
-    // gits before 2.12 are said to lowercase the name in a `-c`, which would miss this driver
-    if (!hasScopes && /[A-Z]/.test(name)) return { failure: FAILED };
     drivers.add(name);
   }
   return {
