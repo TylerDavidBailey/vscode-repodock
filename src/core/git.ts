@@ -301,8 +301,8 @@ function isOverridableName(name: string): boolean {
 }
 
 /**
- * Finds a setting that steers Git LFS in one `key\nvalue` config entry. The user's own LFS
- * driver stays live, and takes two dangerous settings from the repository's config:
+ * Matches a line that sets something which steers Git LFS. The user's own LFS driver stays
+ * live, and takes two dangerous settings from the repository's config:
  * `lfs.extension.<name>.clean`, a shell command to run on each file, and `lfs.storage`, the
  * directory to write a copy of each file to.
  *
@@ -310,8 +310,15 @@ function isOverridableName(name: string): boolean {
  * config as plain lines, so a line inside any setting's value can be a setting of its own.
  * A key with a character outside ASCII counts too, since Git LFS before 2.4 or so
  * lowercases keys, and `İ` becomes a plain `i`.
+ *
+ * Meant for one line at a time. With the `m` flag `^` also matches after a carriage return,
+ * and a value full of those would take quadratic time on the extension host's only thread.
  */
-const STEERS_LFS = /^lfs\.(?:extension\.|storage(?:=|$)|[^=\n]*[^\n\p{ASCII}])/imu;
+const LFS_STEERING_LINE = /^lfs\.(?:extension\.|storage(?:=|$)|[^=]*\P{ASCII})/iu;
+
+/** Whether a `key\nvalue` config entry steers Git LFS. See `LFS_STEERING_LINE`. */
+const steersLfs = (entry: string): boolean =>
+  entry.split('\n').some((line) => LFS_STEERING_LINE.test(line));
 
 /**
  * The `-c` arguments that switch off every filter driver a repository defines for itself,
@@ -353,7 +360,7 @@ async function untrustedFilterOverrides(
     const isTrusted = hasScopes && TRUSTED_SCOPES.has(fields[index] ?? '');
     (isTrusted ? trusted : untrusted).push(fields[index + (hasScopes ? 1 : 0)] ?? '');
   }
-  if (untrusted.some((entry) => STEERS_LFS.test(entry))) untrusted.push(...trusted);
+  if (untrusted.some(steersLfs)) untrusted.push(...trusted);
 
   const drivers = new Set<string>();
   for (const entry of untrusted) {

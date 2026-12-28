@@ -108,6 +108,18 @@ describe('which filter drivers get switched off', () => {
     expect(calls()[1]).not.toContain('filter.');
   });
 
+  it.each(['\r', '\n', '\u2028', ' '])(
+    'reads a huge crafted value in linear time, with lines ended by %j',
+    async (separator) => {
+      const entry = `some.thing\n${`lfs.${separator}`.repeat(200_000)}`;
+      replies = [{ stdout: ['local', entry].join(NUL) + NUL }, { stdout: STATUS }];
+      const started = performance.now();
+      await readGitState('/repo');
+      // milliseconds when linear, minutes when quadratic
+      expect(performance.now() - started).toBeLessThan(2_000);
+    },
+  );
+
   it('treats every driver as untrusted on a git too old to report scopes', async () => {
     replies = [
       { exitCode: 129 }, // --show-scope is unknown before git 2.26
