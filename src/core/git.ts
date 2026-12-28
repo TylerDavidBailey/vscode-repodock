@@ -274,10 +274,12 @@ async function outerRepositoryFailure(
   repoPath: string,
 ): Promise<GitStatusResult | undefined> {
   if (!repoPath.includes(path.delimiter)) return undefined;
-  // prints the way up to the top of the working tree, which is empty at the top
-  const run = await runGit(git, repoPath, ['rev-parse', '--show-cdup']);
+  // Fails unless this `.git` is a repository, or a file pointing to one, and git then never
+  // looks further up. Where the working tree starts says less: `core.worktree` can move it.
+  const own = path.join(repoPath, '.git');
+  const run = await runGit(git, repoPath, ['rev-parse', '--resolve-git-dir', own]);
   if (run.failure) return run.failure;
-  return run.exitCode === undefined && run.stdout.trim() === '' ? undefined : FAILED;
+  return run.exitCode === undefined ? undefined : FAILED;
 }
 
 /** Git exits with this for an option it does not know, here `--show-scope` before 2.26. */

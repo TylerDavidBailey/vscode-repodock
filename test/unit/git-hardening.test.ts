@@ -126,6 +126,16 @@ describePosix('reading the status of a repository that carries its own config', 
     expect(await didRun()).toBe(false);
   });
 
+  it('runs nothing in the extra check for a path that holds the PATH separator', async () => {
+    const repo = await makeRepo('a:b/separator');
+    git(repo, 'config', 'core.fsmonitor', trap('false'));
+    git(repo, 'config', 'core.pager', trap('cat'));
+    git(repo, 'config', 'filter.evil.clean', trap('cat'));
+    await forceFilter(repo, 'evil');
+    expect(await readGitState(repo)).toMatchObject({ branch: 'main' });
+    expect(await didRun()).toBe(false);
+  });
+
   it('does not run a clean filter the repository defines', async () => {
     const repo = await makeRepo('clean-filter');
     git(repo, 'config', 'filter.evil.clean', trap('cat'));

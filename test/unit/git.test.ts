@@ -246,6 +246,15 @@ describe('which repository readGitState answers for', () => {
     execFileSync('git', ['init', '-q', '-b', 'main', outer]);
     expect((await readGitState(outer))?.branch).toBe('main');
     expect(await readGitState(path.join(outer, 'inner'))).toBeUndefined();
+
+    // a linked worktree, whose `.git` is a file, and a working tree that starts further up
+    const identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com'];
+    const linked = path.join(parent, 'linked');
+    execFileSync('git', ['-C', outer, ...identity, 'commit', '-q', '--allow-empty', '-m', 'init']);
+    execFileSync('git', ['-C', outer, 'worktree', 'add', '-q', '-b', 'side', linked]);
+    expect((await readGitState(linked))?.branch).toBe('side');
+    execFileSync('git', ['-C', outer, 'config', 'core.worktree', parent]);
+    expect((await readGitState(outer))?.branch).toBe('main');
   });
 });
 
