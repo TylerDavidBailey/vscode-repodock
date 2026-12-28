@@ -273,7 +273,11 @@ function createUi(page, editorId, profile) {
       const input = page.locator('.quick-input-widget input.input');
       await input.waitFor({ state: 'visible' });
       await input.fill(`>${title}`);
-      await sleep(400);
+      // Enter runs whatever is selected, which is another command until the list is filtered
+      await page
+        .locator('.quick-input-list .monaco-list-row.focused .label-name')
+        .getByText(title, { exact: true })
+        .waitFor({ state: 'visible' });
       await page.keyboard.press('Enter');
       await sleep(400);
     },
