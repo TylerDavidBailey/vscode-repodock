@@ -3,7 +3,12 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { executableNames, readGitState, resolveExecutable } from '../../src/core/git';
+import {
+  executableNames,
+  loadGitStates,
+  readGitState,
+  resolveExecutable,
+} from '../../src/core/git';
 
 /**
  * Every test here builds a repository whose own config tells git to run a program, the
@@ -46,8 +51,9 @@ async function makeRepo(name: string): Promise<string> {
  * Routes every file through the filter driver `driver` and backdates the tracked file, so
  * git cannot trust its cached state and has to run the driver to compare content.
  */
-async function forceFilter(repo: string, driver: string): Promise<void> {
-  await fs.writeFile(path.join(repo, '.gitattributes'), `* filter=${driver}\n`);
+async function forceFilter(repo: string, driver: string | Buffer): Promise<void> {
+  const line = Buffer.concat([Buffer.from('* filter='), Buffer.from(driver), Buffer.from('\n')]);
+  await fs.writeFile(path.join(repo, '.gitattributes'), line);
   const longAgo = new Date('2001-01-01T00:00:00Z');
   await fs.utimes(path.join(repo, 'tracked.txt'), longAgo, longAgo);
 }
@@ -163,6 +169,87 @@ describePosix('reading the status of a repository that carries its own config', 
     expect(await didRun()).toBe(false);
   });
 
+  it('does not run a filter whose name holds a character a pattern can stop at', async () => {
+    // U+2028 ends a line in JavaScript, so `.` in a regular expression does not match it
+    const repo = await makeRepo('line-separator-name');
+    git(repo, 'config', 'filter.a\u2028b.clean', trap('cat'));
+    await forceFilter(repo, 'a\u2028b');
+    expect(await readGitState(repo)).toMatchObject({ branch: 'main' });
+    expect(await didRun()).toBe(false);
+  });
+
+  it.each([
+    // a bare `filter=` attribute selects the driver with the empty name
+    ['is empty', 'empty-name', Buffer.from('')],
+    // decoded for reading, this name comes back as a different one
+    ['is not valid UTF-8', 'invalid-utf8-name', Buffer.from([0x61, 0xff, 0x62])],
+  ])('refuses the repository when a filter name %s', async (_, directory, name) => {
+    const repo = await makeRepo(directory);
+    await fs.appendFile(
+      path.join(repo, '.git', 'config'),
+      Buffer.concat([
+        Buffer.from('[filter "'),
+        name,
+        Buffer.from(`"]\n\tclean = "${trap('cat')}"\n`),
+      ]),
+    );
+    await forceFilter(repo, name);
+    expect(await readGitState(repo)).toBeUndefined();
+    expect(await didRun()).toBe(false);
+  });
+
+  it('ignores a filter setting that belongs to no driver', async () => {
+    const repo = await makeRepo('no-driver');
+    git(repo, 'config', 'filter.clean', trap('cat'));
+    expect(await readGitState(repo)).toMatchObject({ branch: 'main' });
+    expect(await didRun()).toBe(false);
+  });
+
+  it('gives up on one repository whose config makes the command line too long', async () => {
+    const repo = await makeRepo('endless-name');
+    const name = 'a'.repeat(3 * 1024 * 1024);
+    await fs.appendFile(path.join(repo, '.git', 'config'), `[filter "${name}"]\n\tclean = cat\n`);
+    const healthy = await makeRepo('healthy-neighbor');
+    const states = new Map<string, unknown>();
+    // rejecting here would leave every other repository without its status
+    await loadGitStates([repo, healthy], (repoPath, state) => states.set(repoPath, state));
+    expect(states.get(repo)).toBeUndefined();
+    expect(states.get(healthy)).toMatchObject({ branch: 'main' });
+  });
+
+  it.each([
+    ['by itself', {}],
+    // stands in for a git that predates GIT_NO_LAZY_FETCH, which has only the protocol
+    // setting to stop it: the shim drops the variable before running the real git
+    ['with a git that does not know GIT_NO_LAZY_FETCH', { isOldGit: true }],
+  ])('does not fetch through an ext:: URL the repository allows %s', async (label, options) => {
+    const repo = await makeRepo(`lazy-ext-${label.length}`);
+    git(repo, 'config', 'extensions.partialClone', 'origin');
+    git(repo, 'config', 'remote.origin.url', `ext::touch ${marker}`);
+    git(repo, 'config', 'remote.origin.promisor', 'true');
+    git(repo, 'config', 'protocol.ext.allow', 'always');
+    await dropHeadTree(repo);
+
+    const previous = process.env.PATH;
+    if ('isOldGit' in options) {
+      const bin = path.join(sandbox, 'old-git');
+      const real = await resolveExecutable('git');
+      await fs.mkdir(bin);
+      await fs.writeFile(
+        path.join(bin, 'git'),
+        `#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec '${real}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      process.env.PATH = `${bin}:${previous}`;
+    }
+    try {
+      expect(await readGitState(repo)).toBeUndefined();
+    } finally {
+      process.env.PATH = previous;
+    }
+    expect(await didRun()).toBe(false);
+  });
+
   it('does not fetch a missing object through core.sshCommand', async () => {
     const repo = await makeRepo('lazy-ssh');
     git(repo, 'config', 'extensions.partialClone', 'origin');
@@ -192,6 +279,17 @@ describePosix('reading the status of a repository that carries its own config', 
     const hook = path.join(repo, '.git', 'hooks', 'post-index-change');
     await fs.writeFile(hook, `#!/bin/sh\n${trap('true')}\n`, { mode: 0o755 });
     // a changed timestamp is what would have git rewrite the index, and so fire the hook
+    const longAgo = new Date('2001-01-01T00:00:00Z');
+    await fs.utimes(path.join(repo, 'tracked.txt'), longAgo, longAgo);
+    expect(await readGitState(repo)).toMatchObject({ branch: 'main' });
+    expect(await didRun()).toBe(false);
+  });
+
+  it('does not run a hook defined in config, which core.hooksPath does not cover', async () => {
+    // git 2.54 and newer; older ones ignore these keys and pass for that reason
+    const repo = await makeRepo('config-hook');
+    git(repo, 'config', 'hook.evil.command', trap('true'));
+    git(repo, 'config', 'hook.evil.event', 'post-index-change');
     const longAgo = new Date('2001-01-01T00:00:00Z');
     await fs.utimes(path.join(repo, 'tracked.txt'), longAgo, longAgo);
     expect(await readGitState(repo)).toMatchObject({ branch: 'main' });

@@ -53,17 +53,19 @@ describe('loadGitStates on git failures', () => {
     }
   });
 
-  it('puts the hardening options ahead of the subcommand on every call', async () => {
+  it('hardens every call, with the options ahead of the subcommand', async () => {
     vi.mocked(execFile).mockClear();
     await loadGitStates(['/broken-repo'], () => {});
     const calls = vi.mocked(execFile).mock.calls;
     expect(calls.length).toBeGreaterThan(0);
-    for (const [, args] of calls) {
+    for (const [, args, settings] of calls) {
       const options = (args ?? []).slice(0, (args ?? []).indexOf('-C')).join(' ');
       expect(options).toContain('--no-pager');
       expect(options).toContain('-c core.fsmonitor=');
       expect(options).toContain('-c core.hooksPath=/dev/null');
-      expect(options).toContain('-c protocol.allow=never');
+      // the variable, not `-c protocol.allow=never`, which a repository can override
+      const { env } = settings as { env?: NodeJS.ProcessEnv };
+      expect(env?.GIT_ALLOW_PROTOCOL).toBe('none');
     }
   });
 

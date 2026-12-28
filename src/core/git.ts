@@ -19,13 +19,12 @@ const gitLimit = createLimiter(MAX_CONCURRENT_GIT);
  *
  * - `core.fsmonitor` names a program git runs to ask which files changed. Empty turns it
  *   off, and stops `core.fsmonitor=true` from leaving a daemon running per repository.
- * - `core.hooksPath` is pointed at nothing, so no hook can run.
- * - `protocol.allow=never` refuses every transport. A repository can declare itself a
- *   partial clone, and git then fetches a missing object on demand, through
- *   `core.sshCommand` or `remote.<name>.uploadpack`, both of which are shell commands.
+ * - `core.hooksPath` is pointed at nothing, so no hook script can run. Git 2.54 added hooks
+ *   defined in config (`hook.<name>.command`), which this does not cover. The only one
+ *   `git status` can reach fires on an index write, which `gitEnvironment` turns off.
  * - `--no-pager` keeps `core.pager` out of it.
  *
- * Filter drivers are the remaining route and need the repository's config to be read
+ * `gitEnvironment` closes the fetch route, which config alone cannot. Filter drivers are the remaining route and need the repository's config to be read
  * first: see `untrustedFilterOverrides`.
  */
 const HARDENING_ARGS: readonly string[] = [
@@ -34,22 +33,55 @@ const HARDENING_ARGS: readonly string[] = [
   'core.fsmonitor=',
   '-c',
   'core.hooksPath=/dev/null',
-  '-c',
-  'protocol.allow=never',
 ];
 
+/**
+ * The variables that tie git to one repository, as `git rev-parse --local-env-vars` lists
+ * them. An editor started by git (`core.editor = code --wait`, a hook) inherits the ones
+ * for the repository it was started from, and `GIT_DIR` or `GIT_INDEX_FILE` would then
+ * answer for that repository in every other one. The two that carry `-c` settings are left
+ * out, as git itself leaves them when it moves on to a submodule: they are the user's own.
+ */
+const REPOSITORY_VARIABLES: ReadonlySet<string> = new Set([
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_CONFIG',
+  'GIT_DIR',
+  'GIT_GRAFT_FILE',
+  'GIT_IMPLICIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_NO_REPLACE_OBJECTS',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_PREFIX',
+  'GIT_REPLACE_REF_BASE',
+  'GIT_SHALLOW_FILE',
+  'GIT_WORK_TREE',
+]);
+
 /** The environment every git call runs in: the editor's own, plus what keeps git passive. */
-function gitEnvironment(): NodeJS.ProcessEnv {
+function gitEnvironment(repoPath: string): NodeJS.ProcessEnv {
+  const inherited = Object.entries(process.env).filter(([name]) => !REPOSITORY_VARIABLES.has(name));
   return {
-    ...process.env,
+    ...Object.fromEntries(inherited),
+    // Keeps git from looking above the repository. The scanner lists a folder for having a
+    // `.git` entry, and when that entry is empty or broken git would walk up and report
+    // the state of whichever repository contains the folder.
+    GIT_CEILING_DIRECTORIES: path.dirname(repoPath),
+    // Refuses every transport, since no protocol has this name. A repository can declare
+    // itself a partial clone, and git then fetches a missing object on demand, through
+    // `core.sshCommand`, `remote.<name>.uploadpack`, or an `ext::` URL, all of them shell
+    // commands. This is a variable because it beats every config setting: a repository
+    // that sets `protocol.<name>.allow` itself overrides `-c protocol.allow=never`.
+    GIT_ALLOW_PROTOCOL: 'none',
     // `git status` refreshes the index by default, taking `.git/index.lock` while it
     // does. This runs in the background on every window focus across every repo, so
     // it would race the user's own git commands and fail them with "index.lock
     // exists". Skipping the optional refresh reads the same status without the lock
     // (the same setting VS Code's built-in git extension uses). Not writing the index
-    // also means the post-index-change hook has nothing to fire on.
+    // also means the post-index-change hook has nothing to fire on, whether it is a
+    // script or defined in the repository's config.
     GIT_OPTIONAL_LOCKS: '0',
-    // newer gits take this instead of failing a fetch on the protocol setting above
+    // newer gits take this and do not try the fetch at all
     GIT_NO_LAZY_FETCH: '1',
     GIT_TERMINAL_PROMPT: '0',
   };
@@ -159,25 +191,32 @@ interface GitRun {
 /** Runs git once in a repository with the hardening applied. Never rejects. */
 function runGit(git: string, repoPath: string, args: readonly string[]): Promise<GitRun> {
   return new Promise((resolve) => {
-    execFile(
-      git,
-      [...HARDENING_ARGS, '-C', repoPath, ...args],
-      { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, env: gitEnvironment() },
-      (error: Error | null, stdout: string) => {
-        if (!error) {
-          resolve({ stdout });
-          return;
-        }
-        const { code, killed } = error as { code?: number | string; killed?: boolean };
-        if (killed === true) {
-          resolve({ stdout, failure: { gitMissing: false, timedOut: true } });
-        } else if (typeof code === 'number') {
-          resolve({ stdout, exitCode: code });
-        } else {
-          resolve({ stdout, failure: { gitMissing: code === 'ENOENT', timedOut: false } });
-        }
-      },
-    );
+    try {
+      execFile(
+        git,
+        [...HARDENING_ARGS, '-C', repoPath, ...args],
+        { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, env: gitEnvironment(repoPath) },
+        (error: Error | null, stdout: string) => {
+          if (!error) {
+            resolve({ stdout });
+            return;
+          }
+          const { code, killed } = error as { code?: number | string; killed?: boolean };
+          if (killed === true) {
+            resolve({ stdout, failure: { gitMissing: false, timedOut: true } });
+          } else if (typeof code === 'number') {
+            resolve({ stdout, exitCode: code });
+          } else {
+            resolve({ stdout, failure: { gitMissing: code === 'ENOENT', timedOut: false } });
+          }
+        },
+      );
+    } catch {
+      // Node throws here, rather than calling back, for a command line longer than the
+      // system allows. A filter name of a few hundred kilobytes in one repository's config
+      // is enough, and must cost that repository its status, not every other one theirs.
+      resolve({ stdout: '', failure: FAILED });
+    }
   });
 }
 
@@ -189,6 +228,20 @@ const EXIT_USAGE = 129;
 
 /** Config scopes written by the user or the machine's administrator, not by a repository. */
 const TRUSTED_SCOPES = new Set(['system', 'global', 'command']);
+
+/**
+ * Whether `-c filter.<name>.clean=` reaches the driver of that name. When it does not, the
+ * driver stays live, so giving up on the repository is the only safe answer:
+ *
+ * - `-c key=value` splits at the first '=', so a name holding one is cut short.
+ * - A name that is not valid UTF-8 was decoded with replacement characters, and the
+ *   override would name a different driver.
+ * - An empty name is a driver git runs for a bare `filter=` attribute. Nothing legitimate
+ *   uses one, so it is refused rather than relying on every git accepting `filter..clean`.
+ */
+function isOverridableName(name: string): boolean {
+  return name !== '' && !/[=\n\uFFFD]/.test(name);
+}
 
 /**
  * The `-c` arguments that switch off every filter driver a repository defines for itself,
@@ -229,12 +282,13 @@ async function untrustedFilterOverrides(
     const scope = hasScopes ? fields[index] : undefined;
     const key = fields[index + (hasScopes ? 1 : 0)] ?? '';
     if (scope !== undefined && TRUSTED_SCOPES.has(scope)) continue;
-    // filter.<name>.<variable>: the name can itself contain dots
-    const name = /^filter\.(.+)\.[^.]+$/.exec(key)?.[1];
-    if (name === undefined) continue;
-    // `-c key=value` splits at the first '=', so a name holding one cannot be overridden
-    // this way. Giving up on the repository beats running git with the driver live.
-    if (/[=\n]/.test(name)) return { failure: FAILED };
+    // `filter.<name>.<variable>`, where the name can hold dots and any other character, so
+    // it is cut out by position: a pattern's `.` stops at characters such as U+2028.
+    const nameStart = 'filter.'.length;
+    const nameEnd = key.lastIndexOf('.');
+    if (nameEnd < nameStart) continue; // `filter.<variable>`, which defines no driver
+    const name = key.slice(nameStart, nameEnd);
+    if (!isOverridableName(name)) return { failure: FAILED };
     drivers.add(name);
   }
   return {
