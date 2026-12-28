@@ -22,6 +22,11 @@
       "matchPackageNames": ["typescript"],
       "matchUpdateTypes": ["major"],
       "enabled": false
+    },
+    {
+      "description": "0.0.16 loads mocha 12 with require(), which the Node in the oldest supported VS Code (1.96) cannot do.",
+      "matchPackageNames": ["@vscode/test-cli"],
+      "allowedVersions": "<0.0.16"
     }
   ]
 }
